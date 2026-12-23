@@ -75,6 +75,7 @@ router.post('/alerts/test', candidateController.sendTestAlert);
 // Exam Clashes & Referral
 router.get('/exam-clashes', applicationController.getExamClashes);
 router.get('/referral', candidateController.getReferralInfo);
+router.post('/referral', candidateController.applyReferralCode);
 router.post('/referral/apply', candidateController.applyReferralCode);
 
 export const candidateRoutes = router;
