@@ -24,7 +24,7 @@ export function authRateLimiter(req: Request, res: Response, next: NextFunction)
       String(req.body?.loginId || '').toLowerCase() === 'admin',
   );
 
-  const maxAttempts = isAdminAttempt ? 5 : 20;
+  const maxAttempts = isAdminAttempt ? 5 : 10;
   const windowMs = 15 * 60 * 1000;
   const key = `${isAdminAttempt ? 'admin' : 'user'}:${ip}`;
 
