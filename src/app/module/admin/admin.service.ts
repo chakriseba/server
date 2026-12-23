@@ -24,6 +24,27 @@ import {
 } from '../../utils/socialAutoPost';
 import { toProtectedPrivateUrl } from '../../utils/r2Storage';
 
+function inferOrganizationType(name?: string | null, category?: string | null, explicitType?: string | null): string {
+  const rawType = String(explicitType || '').trim().toLowerCase();
+  const cat = String(category || '').trim().toLowerCase();
+  const text = `${name || ''} ${cat}`.toLowerCase();
+
+  if (rawType && rawType !== 'govt' && rawType !== 'government') {
+    if (rawType.includes('bank') || rawType.includes('ব্যাংক')) return 'bank';
+    if (rawType.includes('ngo') || rawType.includes('এনজিও')) return 'ngo';
+    if (rawType.includes('auto') || rawType.includes('স্বায়ত্তশাসিত')) return 'autonomous';
+    if (rawType.includes('priv') || rawType.includes('corp') || rawType.includes('বেসরকারি')) return 'private';
+  }
+
+  if (/(ব্যাংক|\bbank\b|finance|আর্থিক|লিঃ ব্যাংক|insurance|বীমা|ইন্স্যুরেন্স)/.test(text)) return 'bank';
+  if (/(এনজিও|\bngo\b|\bbrac\b|ব্র্যাক|আশা|\basa\b|\btmss\b|টিএমএসএস|grameen|গ্রামীণ|foundation|ফাউন্ডেশন|development|উন্নয়ন সংস্থা|care bangladesh|save the children|unicef|undp|world vision)/.test(text)) return 'ngo';
+  if (/(মন্ত্রণালয়|অধিদপ্তর|পরিদপ্তর|বিসিএস|\bbpsc\b|ministry|directorate|department|বাংলাদেশ পুলিশ|সেনাবাহিনী|নৌবাহিনী|বিমান বাহিনী|বিজিবি|আনসার|রেলওয়ে|railway|\bgovt\b|government|সরকারি|পৌরসভা|জেলা প্রশাসক|dc office|কর অঞ্চল|\btax\b)/.test(text)) return 'government';
+  if (/(বিশ্ববিদ্যালয়|university|কর্তৃপক্ষ|authority|কর্পোরেশন|corporation|বোর্ড|board|বিদ্যুৎ|bpdb|pgcb|desco|dpdc|wasa|\breb\b|petrobangla|bapex|bsec|bscic|স্বায়ত্তশাসিত|autonomous|institute|ইনস্টিটিউট|কাউন্সিল|council)/.test(text)) return 'autonomous';
+  if (/(\bplc\b|\bltd\b|limited|লিমিটেড|\bgroup\b|গ্রুপ|industries|software|\btech\b|technologies|\bit\b|hospital|হাসপাতাল|clinic|pharmaceuticals|ফার্মাসিউটিক্যালস|private|corporate|বেসরকারি|কর্পোরেট|telecom|টেলিকম|media|মিডিয়া|studio|solutions|agency|এজেন্সি|brand|\braco\b)/.test(text)) return 'private';
+  if (rawType === 'govt' || rawType === 'government') return 'government';
+  return 'private';
+}
+
 async function resolveOrCreateOrganizationSlug(
   organizationName?: string | null,
   providedSlug?: string | null,
@@ -69,7 +90,7 @@ async function resolveOrCreateOrganizationSlug(
             name: cleanName,
             nameBn: cleanName,
             slug: candidateSlug,
-            type: category || 'govt',
+            type: inferOrganizationType(cleanName, category, null),
             isActive: true,
           },
         });
@@ -2354,20 +2375,20 @@ export const adminService = {
     ]);
 
     const norm = (s?: string | null) => String(s || '').trim().toLowerCase();
-    const normalizeOrgType = (t?: string | null) => {
+    const normalizeOrgType = (t?: string | null, name?: string | null) => {
       const v = norm(t);
-      if (!v || v === 'govt' || v === 'government' || v.includes('সরকারি')) return 'government';
       if (v === 'bank' || v.includes('ব্যাংক')) return 'bank';
       if (v === 'autonomous' || v.includes('স্বায়ত্তশাসিত')) return 'autonomous';
       if (v === 'ngo' || v.includes('এনজিও')) return 'ngo';
-      return 'private';
+      if (v === 'private' || v.includes('বেসরকারি') || v.includes('কর্পোরেট')) return 'private';
+      return inferOrganizationType(name, null, t);
     };
     const seenKeys = new Set<string>();
 
     const mappedProfiles = profiles.map((c) => {
       seenKeys.add(norm(c.slug));
       seenKeys.add(norm(c.companyName));
-      const orgType = normalizeOrgType(c.type);
+      const orgType = normalizeOrgType(c.type, c.companyName);
       return {
         ...c,
         name: c.companyName,
@@ -2388,7 +2409,7 @@ export const adminService = {
     const mappedOrgs = orgs
       .filter((o) => !seenKeys.has(norm(o.slug)) && !seenKeys.has(norm(o.name)))
       .map((o) => {
-        const orgType = normalizeOrgType(o.type);
+        const orgType = normalizeOrgType(o.type, o.name);
         return {
           id: o.id,
           companyName: o.name,
