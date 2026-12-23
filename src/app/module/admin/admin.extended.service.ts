@@ -420,6 +420,7 @@ export const adminExtendedService = {
         name,
         nameBn: data.nameBn || null,
         phone: data.phone || null,
+        nid: data.nid || data.nidNumber || null,
         passwordHash,
         role: safeRole,
         status: UserStatus.ACTIVE,
