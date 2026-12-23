@@ -236,12 +236,16 @@ export const applicationService = {
       const isFullyPaidByWallet = isWalletPayment || mobileDue === 0;
 
       const newHistoryEntry = {
-        status: 'PENDING',
+        status: isFullyPaidByWallet ? 'PROCESSING' : 'PENDING',
         timestamp: new Date().toISOString(),
         note: isFullyPaidByWallet
           ? 'আবেদন ফি ওয়ালেট থেকে সফলভাবে পরিশোধ হয়েছে। অপারেটর কিউতে প্রেরণ করা হয়েছে।'
           : `আবেদন জমা হয়েছে (${payload.paymentMethod || 'মোবাইল ব্যাংকিং'} প্রদেয়: ৳${mobileDue}, TrxID: ${payload.trxId || 'N/A'})। ভেরিফিকেশনের পর প্রসেস শুরু হবে।`,
       };
+
+      const initialAppStatus = isFullyPaidByWallet
+        ? ApplicationStatus.PROCESSING
+        : ApplicationStatus.PENDING;
 
       // 2. Create Application (or re-apply in-place if previous status was REJECTED)
       const application = existing
@@ -250,7 +254,7 @@ export const applicationService = {
             data: {
               positionName: postName,
               trackingNumber,
-              status: ApplicationStatus.PENDING,
+              status: initialAppStatus,
               govtFee,
               serviceFee: finalServiceFee,
               discount,
@@ -276,7 +280,7 @@ export const applicationService = {
               positionIndex,
               positionName: postName,
               trackingNumber,
-              status: ApplicationStatus.PENDING,
+              status: initialAppStatus,
               govtFee,
               serviceFee: finalServiceFee,
               discount,
@@ -525,7 +529,7 @@ export const applicationService = {
         data: {
           ...(allowedCandidateTrx ? { transactionId: allowedCandidateTrx } : {}),
           ...(payload.paymentScreenshotUrl ? { paymentScreenshotUrl: String(payload.paymentScreenshotUrl) } : {}),
-          ...(payload.notes ? { notes: String(payload.notes).slice(0, 500) } : {}),
+          ...(payload.notes ? { operatorNotes: String(payload.notes).slice(0, 500) } : {}),
           ...(existing.status === ApplicationStatus.REJECTED ? { status: ApplicationStatus.PENDING } : {}),
         },
       });
