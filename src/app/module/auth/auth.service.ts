@@ -682,7 +682,17 @@ export const authService = {
     });
 
     if (!candidate) {
-      throw new AppError(status.NOT_FOUND, 'এই তথ্যে কোনো অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।');
+      if (payload.action === 'request_otp' || payload.action === 'send_otp') {
+        const maskedTarget = cleanId.includes('@')
+          ? cleanId.replace(/(.{2})(.*)(@.*)/, '$1***$3')
+          : cleanId.slice(0, 3) + '****' + cleanId.slice(-2);
+        return {
+          success: true,
+          maskedTarget,
+          message: 'যদি এই তথ্যে কোনো অ্যাকাউন্ট নিবন্ধিত থাকে, তবে একটি ভেরিফিকেশন কোড পাঠানো হয়েছে।',
+        };
+      }
+      throw new AppError(status.BAD_REQUEST, 'ওটিপি কোড সঠিক নয় অথবা মেয়াদ শেষ হয়ে গেছে।');
     }
 
     if (payload.action === 'request_otp' || payload.action === 'send_otp') {
@@ -703,6 +713,7 @@ export const authService = {
       return {
         success: true,
         maskedTarget: candidate.email.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
+        message: 'যদি এই তথ্যে কোনো অ্যাকাউন্ট নিবন্ধিত থাকে, তবে একটি ভেরিফিকেশন কোড পাঠানো হয়েছে।',
         ...(emailRes.devOtp ? { devOtp: emailRes.devOtp } : {}),
       };
     }
