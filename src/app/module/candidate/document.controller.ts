@@ -342,30 +342,35 @@ export const documentController = {
       where: { id: docId, candidateId },
     });
 
-    if (doc) {
-      if (doc.fileUrl) {
-        const docName = path.basename(doc.fileUrl.split('?')[0]);
-        const diskPath = path.join(env.CHAKRI_UPLOAD_DIR, 'candidate-documents', docName);
-        if (fs.existsSync(diskPath)) {
-          fs.unlinkSync(diskPath);
-        }
-        await deleteFileFromR2IfConfigured(`candidate-documents/${docName}`);
-      }
-
-      const candidateField = doc.slotType ? fieldMap[doc.slotType] : undefined;
-      if (candidateField) {
-        const clearData: any = { [candidateField]: null };
-        if (doc.slotType === 'photo') clearData.avatarUrl = null;
-        await prisma.candidate.update({
-          where: { id: candidateId },
-          data: clearData,
-        }).catch(() => {});
-      }
-
-      await prisma.candidateDocument.delete({
-        where: { id: doc.id },
+    if (!doc) {
+      return res.status(404).json({
+        success: false,
+        error: 'ডকুমেন্ট খুঁজে পাওয়া যায়নি বা মুছে ফেলার অনুমতি নেই।',
       });
     }
+
+    if (doc.fileUrl) {
+      const docName = path.basename(doc.fileUrl.split('?')[0]);
+      const diskPath = path.join(env.CHAKRI_UPLOAD_DIR, 'candidate-documents', docName);
+      if (fs.existsSync(diskPath)) {
+        fs.unlinkSync(diskPath);
+      }
+      await deleteFileFromR2IfConfigured(`candidate-documents/${docName}`);
+    }
+
+    const candidateField = doc.slotType ? fieldMap[doc.slotType] : undefined;
+    if (candidateField) {
+      const clearData: any = { [candidateField]: null };
+      if (doc.slotType === 'photo') clearData.avatarUrl = null;
+      await prisma.candidate.update({
+        where: { id: candidateId },
+        data: clearData,
+      }).catch(() => {});
+    }
+
+    await prisma.candidateDocument.delete({
+      where: { id: doc.id },
+    });
 
     return res.status(200).json({
       success: true,
