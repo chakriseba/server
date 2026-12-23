@@ -136,4 +136,28 @@ export const cmsController = {
       data: result,
     });
   }),
+
+  getCareerGuides: catchAsync(async (_req: Request, res: Response) => {
+    const result = await cmsService.getContentPosts('guide');
+    res.status(status.OK).json({
+      statusCode: status.OK,
+      success: true,
+      message: 'ক্যারিয়ার গাইড তালিকা।',
+      guides: result,
+      posts: result,
+      data: result,
+    });
+  }),
+
+  getCareerGuideBySlug: catchAsync(async (req: Request, res: Response) => {
+    const result = await cmsService.getContentPostBySlug(req.params.slug);
+    res.status(status.OK).json({
+      statusCode: status.OK,
+      success: true,
+      message: 'ক্যারিয়ার গাইড বিস্তারিত।',
+      guide: result,
+      post: result,
+      data: result,
+    });
+  }),
 };
