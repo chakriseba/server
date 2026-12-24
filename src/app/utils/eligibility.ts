@@ -330,18 +330,38 @@ export function evaluatePositionEligibility(
   };
 }
 
+const isRealAssetUrl = (url?: string | null, placeholderToken?: string): boolean => {
+  const s = String(url || '').trim();
+  if (!s || s.length < 15) return false;
+  if (s.includes('data:image/svg+xml')) return false;
+  if (placeholderToken && s.includes(placeholderToken)) return false;
+  return true;
+};
+
 export function computeProfileCompleteness(candidate: {
   dob?: string | null;
   dateOfBirth?: string | null;
   district?: string | null;
+  nid?: string | null;
+  photoUrl?: string | null;
+  avatarUrl?: string | null;
+  signatureUrl?: string | null;
   educations?: any[];
+  education?: any[];
+  documents?: any[];
   skills?: any;
   experiences?: any;
   careerPreferences?: any;
 }) {
   const candidateDob = candidate.dob || candidate.dateOfBirth;
   const userDistrict = String(candidate.district || '').trim();
-  const educations = Array.isArray(candidate.educations) ? candidate.educations : [];
+  const nidStr = String(candidate.nid || '').trim();
+  const educations = Array.isArray(candidate.educations)
+    ? candidate.educations
+    : Array.isArray(candidate.education)
+    ? candidate.education
+    : [];
+  const docs = Array.isArray(candidate.documents) ? candidate.documents : [];
   const skills = Array.isArray(candidate.skills) ? candidate.skills : [];
   const experiences = Array.isArray(candidate.experiences) ? candidate.experiences : [];
   const careerPrefsObj =
@@ -352,27 +372,59 @@ export function computeProfileCompleteness(candidate: {
     ? (careerPrefsObj.preferredCategories || careerPrefsObj.categories)
     : [];
 
-  const missingFieldsBn: string[] = [];
-  if (!candidateDob) missingFieldsBn.push('জন্মতারিখ');
-  if (educations.length === 0) missingFieldsBn.push('শিক্ষাগত যোগ্যতা');
-  if (skills.length === 0) missingFieldsBn.push('স্কিল');
-  if (experiences.length === 0) missingFieldsBn.push('অভিজ্ঞতা');
-  if (prefCategories.length === 0) missingFieldsBn.push('ক্যারিয়ার পছন্দ');
-  if (!userDistrict) missingFieldsBn.push('নিজ জেলা');
+  const hasPhoto =
+    isRealAssetUrl(candidate.photoUrl, 'avatar-placeholder') ||
+    isRealAssetUrl(candidate.avatarUrl, 'avatar-placeholder') ||
+    docs.some((d: any) => ['photo', 'photo_300x300'].includes(String(d?.slotType || d?.type || '').toLowerCase()));
+  const hasSignature =
+    isRealAssetUrl(candidate.signatureUrl, 'signature-placeholder') ||
+    docs.some((d: any) => ['signature', 'signature_300x80'].includes(String(d?.slotType || d?.type || '').toLowerCase()));
+  const hasNid =
+    nidStr.length >= 10 ||
+    docs.some((d: any) => ['nid', 'nid_front', 'nid_back', 'nid_card'].includes(String(d?.slotType || d?.type || '').toLowerCase()));
 
-  const filledSections = 6 - missingFieldsBn.length;
-  const percentage = Math.round((filledSections / 6) * 100);
+  let percentage = 0;
+  const missingFieldsBn: string[] = [];
+
+  if (candidateDob) percentage += 15;
+  else missingFieldsBn.push('জন্মতারিখ');
+
+  if (userDistrict) percentage += 10;
+  else missingFieldsBn.push('নিজ জেলা');
+
+  if (hasNid) percentage += 15;
+  else missingFieldsBn.push('এনআইডি (NID)');
+
+  if (hasPhoto) percentage += 15;
+  else missingFieldsBn.push('পাসপোর্ট ছবি');
+
+  if (hasSignature) percentage += 15;
+  else missingFieldsBn.push('ডিজিটাল স্বাক্ষর');
+
+  if (educations.length > 0) percentage += 20;
+  else missingFieldsBn.push('শিক্ষাগত যোগ্যতা');
+
+  if (skills.length > 0) percentage += 5;
+  else missingFieldsBn.push('স্কিল');
+
+  if (prefCategories.length > 0) percentage += 5;
+  else missingFieldsBn.push('ক্যারিয়ার পছন্দ');
+
+  percentage = Math.max(0, Math.min(100, Math.round(percentage)));
 
   return {
     percentage,
     isComplete: percentage >= 80,
     sections: {
       personal: Boolean(candidateDob),
+      location: Boolean(userDistrict),
+      nid: hasNid,
+      photo: hasPhoto,
+      signature: hasSignature,
       education: educations.length > 0,
       skills: skills.length > 0,
       experience: experiences.length > 0,
       careerPreferences: prefCategories.length > 0,
-      location: Boolean(userDistrict),
     },
     missingFieldsBn,
     recommendationTipBn:
