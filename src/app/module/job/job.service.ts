@@ -1157,7 +1157,7 @@ export const jobService = {
       return Number.isFinite(deadlineMs) && deadlineMs >= start.getTime();
     });
 
-    return categories.map((cat) => {
+    const result = categories.map((cat) => {
       const catSlugLow = String(cat.slug || '').toLowerCase();
       const catIdLow = String(cat.id || '').toLowerCase();
       const catBnLow = String(cat.titleBn || '').toLowerCase();
@@ -1177,6 +1177,31 @@ export const jobService = {
         _count: { jobs: resolvedCount },
       };
     });
+
+    const hasRailwayCategory = result.some((c) => {
+      const slug = String(c.slug || '').toLowerCase();
+      const id = String(c.id || '').toLowerCase();
+      return slug === 'railway' || slug === 'railway-jobs' || id === 'cat-railway';
+    });
+
+    if (!hasRailwayCategory) {
+      const railwayCount = activeJobs.filter((j) => matchesCategoryFilter(j, 'railway-jobs')).length;
+      result.push({
+        id: 'cat-railway',
+        slug: 'railway-jobs',
+        titleBn: 'বাংলাদেশ রেলওয়ে',
+        titleEn: 'Bangladesh Railway',
+        icon: 'Train',
+        description: null,
+        parentSlug: null,
+        isActive: true,
+        orderIndex: 5,
+        jobCount: railwayCount,
+        _count: { jobs: railwayCount },
+      } as any);
+    }
+
+    return result;
   },
 
   getOrganizations: async () => {
