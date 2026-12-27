@@ -23,7 +23,18 @@ export const formatJobItem = (j: any) => {
     if (!s || /\?{2,}/.test(s)) return fallback;
     return s;
   };
-  const grd = sanitizeGrade(j.eligibility?.grade || j.positions?.[0]?.grade, 'জাতীয় বেতন স্কেল');
+  const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+  const toBnNum = (n: number | string) =>
+    String(n).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
+  const extractGradeNumbers = (raw: unknown): number[] => {
+    const s = String(raw || '')
+      .replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)))
+      .trim();
+    if (!s || /\?{2,}/.test(s)) return [];
+    const nums = s.match(/(?<!\d)\d{1,2}(?!\d)/g);
+    if (!nums) return [];
+    return nums.map(Number).filter((n) => n >= 1 && n <= 20);
+  };
   const sanitizedPositions = Array.isArray(j.positions)
     ? (j.positions as any[]).map((p) => ({
         ...p,
@@ -31,6 +42,20 @@ export const formatJobItem = (j: any) => {
         ...(p?.salaryGrade !== undefined ? { salaryGrade: sanitizeGrade(p.salaryGrade) } : {}),
       }))
     : j.positions;
+  const posGradeNums = Array.isArray(j.positions)
+    ? (j.positions as any[]).flatMap((p) => [
+        ...extractGradeNumbers(p?.grade),
+        ...extractGradeNumbers(p?.salaryGrade),
+      ])
+    : [];
+  const eligGradeNums = extractGradeNumbers(j.eligibility?.grade);
+  const allGradeNums = [...posGradeNums, ...eligGradeNums];
+  const minGrade = allGradeNums.length > 0 ? Math.min(...allGradeNums) : null;
+  const maxGrade = allGradeNums.length > 0 ? Math.max(...allGradeNums) : null;
+  const grd =
+    minGrade !== null && maxGrade !== null && minGrade !== maxGrade
+      ? `${toBnNum(minGrade)}-${toBnNum(maxGrade)}তম গ্রেড`
+      : sanitizeGrade(j.eligibility?.grade || j.positions?.[0]?.grade, 'জাতীয় বেতন স্কেল');
   const catSlug = j.category?.slug || 'govt';
   const catLabel = j.category?.titleBn || 'সরকারি চাকরি';
 
@@ -69,6 +94,10 @@ export const formatJobItem = (j: any) => {
     districts: j.districts ?? eligObj.districts ?? 'সকল জেলা',
     circularPdfUrl: j.officialPdfUrl || (j.sourceUrl && /\.pdf(\?|$)/i.test(j.sourceUrl) ? j.sourceUrl : ''),
     circularImage: j.circularImage || j.bannerUrl || instrObj.circularImage || (/\.(png|jpe?g|webp)(\?|$)/i.test(String(j.officialPdfUrl || '')) ? j.officialPdfUrl : ''),
+    featuredImage: j.featuredImage || instrObj.featuredImage || j.bannerUrl || instrObj.circularImage || '',
+    ogImage: j.ogImage || instrObj.ogImage || '',
+    schemaMode: j.schemaMode || instrObj.schemaMode || 'auto',
+    customSchema: j.customSchema || instrObj.customSchema || '',
     officialLink: j.sourceUrl || j.officialLink || j.organizationRel?.websiteUrl || '',
     logo: j.logo || instrObj.logo || j.organizationRel?.logoUrl || j.organizationRel?.logo || j.bannerUrl || '',
     seoTitle: j.seoTitle || instrObj.seoTitle || '',
@@ -125,6 +154,15 @@ export const formatJobItem = (j: any) => {
     feePaymentDeadline: j.feePaymentDeadline || instrObj.feePaymentDeadline || '',
     referenceNumber: j.referenceNumber || instrObj.referenceNumber || '',
     quotaRules: j.quotaRules || instrObj.quotaRules || '',
+    allowedQuotas: Array.isArray(j.allowedQuotas)
+      ? j.allowedQuotas
+      : Array.isArray(eligObj.allowedQuotas)
+      ? eligObj.allowedQuotas
+      : Array.isArray(instrObj.allowedQuotas)
+      ? instrObj.allowedQuotas
+      : [],
+    examDate: String(j.examDate ?? eligObj.examDate ?? instrObj.examDate ?? '').trim(),
+    examDateNote: String(j.examDateNote ?? eligObj.examDateNote ?? instrObj.examDateNote ?? '').trim(),
     allowThirdDivision:
       typeof j.allowThirdDivision === 'boolean'
         ? j.allowThirdDivision
@@ -720,6 +758,106 @@ export const jobService = {
         badgeColor,
         hasExactTime: true,
       },
+    };
+  },
+
+  proposeExamDate: async (
+    jobIdOrSlug: string,
+    payload: {
+      examDate?: string;
+      note?: string;
+      sourceUrl?: string;
+      userId?: string;
+      reporterName?: string;
+      reporterEmail?: string;
+    },
+  ) => {
+    const rawDate = String(payload.examDate || '').trim();
+    const dateMatch = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!dateMatch) {
+      throw new AppError(status.BAD_REQUEST, 'সঠিক পরীক্ষার তারিখ (YYYY-MM-DD) প্রদান করুন।');
+    }
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      isNaN(parsed.getTime()) ||
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day ||
+      year < 2000 ||
+      year > 2100
+    ) {
+      throw new AppError(status.BAD_REQUEST, 'অবৈধ পরীক্ষার তারিখ প্রদান করা হয়েছে।');
+    }
+
+    const cleanNote = String(payload.note || '').trim().slice(0, 500);
+    const rawSourceUrl = String(payload.sourceUrl || '').trim();
+    let cleanSourceUrl = '';
+    if (rawSourceUrl) {
+      try {
+        const u = new URL(rawSourceUrl);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+          throw new Error('Invalid protocol');
+        }
+        cleanSourceUrl = u.toString().slice(0, 500);
+      } catch {
+        throw new AppError(status.BAD_REQUEST, 'সোর্স লিংক অবশ্যই সঠিক http/https URL হতে হবে।');
+      }
+    }
+
+    let decoded = jobIdOrSlug;
+    try {
+      decoded = decodeURIComponent(jobIdOrSlug);
+    } catch {}
+    const idCandidates =
+      decoded !== jobIdOrSlug
+        ? [{ id: jobIdOrSlug }, { slug: jobIdOrSlug }, { id: decoded }, { slug: decoded }]
+        : [{ id: jobIdOrSlug }, { slug: jobIdOrSlug }];
+
+    const job = await prisma.jobCircular.findFirst({
+      where: { OR: idCandidates, deletedAt: null },
+      select: { id: true, title: true, eligibility: true, instructions: true },
+    });
+
+    if (!job) {
+      throw new AppError(status.NOT_FOUND, 'চাকরির সার্কুলার পাওয়া যায়নি।');
+    }
+
+    const eligObj =
+      job.eligibility && typeof job.eligibility === 'object' && !Array.isArray(job.eligibility)
+        ? (job.eligibility as Record<string, any>)
+        : {};
+    const instrObj =
+      job.instructions && typeof job.instructions === 'object' && !Array.isArray(job.instructions)
+        ? (job.instructions as Record<string, any>)
+        : {};
+    const currentExamDate = String(eligObj.examDate ?? instrObj.examDate ?? '').trim();
+
+    const reasonParts: string[] = [];
+    if (cleanNote) reasonParts.push(`নোট: ${cleanNote}`);
+    if (cleanSourceUrl) reasonParts.push(`উৎস: ${cleanSourceUrl}`);
+    const reporterLabel = [payload.reporterName, payload.reporterEmail]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join(' - ');
+    if (reporterLabel) reasonParts.push(`প্রস্তাবক: ${reporterLabel}`);
+
+    const proposal = await prisma.circularChangeProposal.create({
+      data: {
+        jobId: job.id,
+        field: 'examDate',
+        oldValue: currentExamDate || null,
+        newValue: rawDate,
+        reason: reasonParts.length > 0 ? reasonParts.join(' | ') : 'ব্যবহারকারী কর্তৃক প্রস্তাবিত পরীক্ষার তারিখ',
+        status: 'pending',
+      },
+    });
+
+    return {
+      proposal,
+      message: 'ধন্যবাদ! পরীক্ষার তারিখের প্রস্তাবটি অ্যাডমিন যাচাইয়ের জন্য সফলভাবে জমা হয়েছে।',
     };
   },
 
