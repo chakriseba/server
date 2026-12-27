@@ -49,6 +49,52 @@ const verifyTokenAndAccount = async (token: string) => {
   return user;
 };
 
+const MAX_AUTH_REJECT_DRAIN_BYTES = 20 * 1024 * 1024;
+const AUTH_REJECT_DRAIN_TIMEOUT_MS = 5000;
+
+/**
+ * Safely drains unread multipart upload bodies before sending 401/403 so
+ * Apache mod_proxy does not turn an early Express close/reset into 502 Bad Gateway.
+ */
+const drainRequestBodySafely = (req: Request): Promise<void> => {
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.includes('multipart/form-data')) return Promise.resolve();
+  if (req.complete || req.readableEnded || req.destroyed) return Promise.resolve();
+
+  const contentLength = Number(req.headers['content-length'] || 0);
+  if (contentLength > MAX_AUTH_REJECT_DRAIN_BYTES) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    let bytesRead = 0;
+    let settled = false;
+
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.removeListener('data', onData);
+      req.removeListener('end', done);
+      req.removeListener('close', done);
+      req.removeListener('error', done);
+      resolve();
+    };
+
+    const onData = (chunk: Buffer) => {
+      bytesRead += chunk?.length || 0;
+      if (bytesRead > MAX_AUTH_REJECT_DRAIN_BYTES) {
+        done();
+      }
+    };
+
+    const timer = setTimeout(done, AUTH_REJECT_DRAIN_TIMEOUT_MS);
+    req.on('data', onData);
+    req.once('end', done);
+    req.once('close', done);
+    req.once('error', done);
+    req.resume();
+  });
+};
+
 export const checkAuth = (...requiredRoles: UserRole[]) => {
   return async (req: Request, _res: Response, next: NextFunction) => {
     try {
@@ -115,6 +161,10 @@ export const checkAuth = (...requiredRoles: UserRole[]) => {
       req.user = user;
       next();
     } catch (error) {
+      const statusCode = (error as AppError)?.statusCode;
+      if (statusCode === status.UNAUTHORIZED || statusCode === status.FORBIDDEN) {
+        await drainRequestBodySafely(req);
+      }
       next(error);
     }
   };
