@@ -12,6 +12,7 @@ import { resolveDivisionForDistrict } from '../../utils/bdLocation';
 import { geminiUtils } from '../../utils/gemini';
 import { dispatchExternalNotification } from '../../utils/notificationGateway';
 import { sendEmailSafely } from '../../utils/mailer';
+import { renderEmailTemplate, escapeHtml } from '../../utils/emailTemplates';
 import { JobStatus, TransactionStatus, TransactionType, UserRole, UserStatus } from '../../../generated/prisma';
 import { adminService, recordAdminAudit } from './admin.service';
 import {
@@ -706,24 +707,59 @@ export const adminExtendedService = {
           if (!cand?.email) return;
           const amt = Number(updated.amount);
           const isApproved = targetStatus === TransactionStatus.COMPLETED;
-          const subject = isApproved
+          const fallbackSubject = isApproved
             ? `ওয়ালেট রিচার্জ রসিদ — ৳${amt} অনুমোদিত (${updated.trxId || updated.id})`
             : `ওয়ালেট রিচার্জ বাতিল হয়েছে (${updated.trxId || updated.id})`;
-          const html = isApproved
-            ? `<p>প্রিয় ${cand.name || 'প্রার্থী'},</p><p>আপনার <strong>৳${amt}</strong> (${updated.method}) ওয়ালেট রিচার্জ অনুরোধ সফলভাবে অনুমোদিত হয়েছে।</p><p>ট্রানজেকশন আইডি: <strong>${updated.trxId || updated.id}</strong><br/>বর্তমান ওয়ালেট ব্যালেন্স: <strong>৳${Number(cand.walletBalance)}</strong></p>`
-            : `<p>প্রিয় ${cand.name || 'প্রার্থী'},</p><p>দুঃখিত, আপনার <strong>৳${amt}</strong> (${updated.method}) ওয়ালেট রিচার্জ অনুরোধটি বাতিল করা হয়েছে।</p><p>কারণ: ${note || 'ট্রানজেকশন আইডি যাচাই করা যায়নি'}</p>`;
+          const fallbackHtml = isApproved
+            ? `<p>প্রিয় ${escapeHtml(cand.name || 'প্রার্থী')},</p><p>আপনার <strong>৳${amt}</strong> (${escapeHtml(updated.method)}) ওয়ালেট রিচার্জ অনুরোধ সফলভাবে অনুমোদিত হয়েছে।</p><p>ট্রানজেকশন আইডি: <strong>${escapeHtml(updated.trxId || updated.id)}</strong><br/>বর্তমান ওয়ালেট ব্যালেন্স: <strong>৳${Number(cand.walletBalance)}</strong></p>`
+            : `<p>প্রিয় ${escapeHtml(cand.name || 'প্রার্থী')},</p><p>দুঃখিত, আপনার <strong>৳${amt}</strong> (${escapeHtml(updated.method)}) ওয়ালেট রিচার্জ অনুরোধটি বাতিল করা হয়েছে।</p><p>কারণ: ${escapeHtml(note || 'ট্রানজেকশন আইডি যাচাই করা যায়নি')}</p>`;
 
-          sendEmailSafely({ to: cand.email, subject, html }).catch(() => {});
-          prisma.notificationDelivery
-            .create({
-              data: {
-                id: `DLV-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
-                channel: 'email',
-                recipient: cand.email,
-                title: subject,
-                message: isApproved ? `৳${amt} রিচার্জ অনুমোদিত` : `৳${amt} রিচার্জ বাতিল`,
-                status: 'sent',
-              },
+          const notifMessage = isApproved
+            ? `আপনার ৳${amt} (${updated.method}) ওয়ালেট রিচার্জ অনুরোধ সফলভাবে অনুমোদিত হয়েছে।`
+            : `দুঃখিত, আপনার ৳${amt} (${updated.method}) ওয়ালেট রিচার্জ অনুরোধটি বাতিল করা হয়েছে। কারণ: ${note || 'ট্রানজেকশন আইডি যাচাই করা যায়নি'}`;
+
+          const extraHtml = isApproved
+            ? `<div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 14px; font-size: 13px;">ট্রানজেকশন আইডি: <strong>${escapeHtml(updated.trxId || updated.id)}</strong><br/>বর্তমান ওয়ালেট ব্যালেন্স: <strong>৳${Number(cand.walletBalance)}</strong></div>`
+            : `<div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 14px; font-size: 13px; color: #991b1b;">ট্রানজেকশন আইডি: <strong>${escapeHtml(updated.trxId || updated.id)}</strong></div>`;
+
+          const actionUrl = 'https://job-portal.moshiur.pro/dashboard/wallet';
+          const actionLabel = 'ওয়ালেট দেখুন';
+          const actionButtonHtml = `<p style="margin: 18px 0 0;"><a href="${actionUrl}" style="display: inline-block; padding: 10px 20px; background: #047857; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600;">${actionLabel}</a></p>`;
+
+          renderEmailTemplate(
+            'bulk_notification',
+            {
+              name: cand.name || 'প্রার্থী',
+              title: isApproved
+                ? `ওয়ালেট রিচার্জ রসিদ — ৳${amt} অনুমোদিত`
+                : `ওয়ালেট রিচার্জ বাতিল হয়েছে`,
+              message: notifMessage,
+              actionUrl,
+              actionLabel,
+              extraHtml,
+              actionButtonHtml,
+            },
+            { subject: fallbackSubject, html: fallbackHtml },
+          )
+            .then(async (rendered) => {
+              if (!rendered || !rendered.enabled) return;
+              const sent = await sendEmailSafely({
+                to: cand.email!,
+                subject: rendered.subject,
+                html: rendered.html,
+              });
+              await prisma.notificationDelivery
+                .create({
+                  data: {
+                    id: `DLV-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+                    channel: 'email',
+                    recipient: cand.email!,
+                    title: rendered.subject || fallbackSubject,
+                    message: isApproved ? `৳${amt} রিচার্জ অনুমোদিত` : `৳${amt} রিচার্জ বাতিল`,
+                    status: sent ? 'sent' : 'failed',
+                  },
+                })
+                .catch(() => {});
             })
             .catch(() => {});
         })
