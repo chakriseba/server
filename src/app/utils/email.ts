@@ -3,6 +3,7 @@ import ejs from 'ejs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { env } from '../config/env';
+import { renderEmailTemplate } from './emailTemplates';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,12 +56,39 @@ export const emailUtils = {
         html = `<h2>আপনার চাকরি সেবা ওটিপি কোড: <b>${otp}</b></h2><p>এই কোডটি আগামী ১০ মিনিট কার্যকর থাকবে।</p>`;
       }
 
-      let subject = 'চাকরি সেবা — ইমেইল ভেরিফিকেশন ওটিপি';
-      if (type === 'login') subject = 'চাকরি সেবা — লগইন ভেরিফিকেশন ওটিপি';
-      if (type === 'reset') subject = 'চাকরি সেবা — পাসওয়ার্ড রিসেট ওটিপি';
+      const fallbackSubject =
+        type === 'login'
+          ? 'চাকরি সেবা — লগইন ভেরিফিকেশন ওটিপি'
+          : type === 'reset'
+          ? 'চাকরি সেবা — পাসওয়ার্ড রিসেট ওটিপি'
+          : 'চাকরি সেবা — ইমেইল ভেরিফিকেশন ওটিপি';
+
+      const templateKey =
+        type === 'login' ? 'otp_login' : type === 'reset' ? 'otp_reset' : 'otp_verify';
+
+      const rendered = await renderEmailTemplate(
+        templateKey,
+        {
+          otp,
+          email: to,
+          siteName: 'চাকরি সেবা',
+          expiryMinutes: '১০',
+        },
+        { subject: fallbackSubject, html },
+      );
+
+      if (rendered && !rendered.enabled) {
+        if (env.NODE_ENV !== 'production') {
+          return { success: true, devOtp: otp };
+        }
+        return { success: true };
+      }
+
+      const subject = rendered?.subject || fallbackSubject;
+      const finalHtml = rendered?.html || html;
 
       if (env.RESEND_API_KEY) {
-        sendViaResend(to, subject, html).catch((err) => {
+        sendViaResend(to, subject, finalHtml).catch((err) => {
           console.error('[emailUtils] Failed to send email via Resend:', err.message);
         });
       } else if (env.SMTP_USER && env.SMTP_PASS) {
@@ -69,7 +97,7 @@ export const emailUtils = {
           from: env.SMTP_FROM,
           to,
           subject,
-          html,
+          html: finalHtml,
         }).catch((err) => {
           console.error('[emailUtils] Failed to send email via SMTP:', err.message);
         });
