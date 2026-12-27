@@ -11,6 +11,7 @@ import { formatJobItem } from '../job/job.service';
 import { cmsService } from '../cms/cms.service';
 import { createAdminCmsService } from './admin.cms.service';
 import { sendEmailSafely } from '../../utils/mailer';
+import { renderEmailTemplate, escapeHtml } from '../../utils/emailTemplates';
 import { env } from '../../config/env';
 import {
   calculateAgeAt,
@@ -223,10 +224,33 @@ async function dispatchJobPublishAlerts(job: any) {
         notifiedEmails.add(cand.email.toLowerCase());
         const emailRecipient = cand.email;
         emailTasks.push(async () => {
+          const jobUrl = `https://job-portal.moshiur.pro/jobs/${job.slug || job.id}`;
+          const fallbackSubject = `নতুন নিয়োগ বিজ্ঞপ্তি: ${job.organization} — ${jobTitle}`;
+          const fallbackHtml = `<p>প্রিয় ${escapeHtml(cand.name || 'প্রার্থী')},</p><p>আপনার শিক্ষাগত যোগ্যতা, বয়স ও জেলা অনুযায়ী <strong>${escapeHtml(job.organization)}</strong>-এর নতুন নিয়োগ বিজ্ঞপ্তি প্রকাশিত হয়েছে:</p><p><strong>${escapeHtml(jobTitle)}</strong></p>${eligiblePostNames ? `<p>যোগ্য পদসমূহ: <strong>${escapeHtml(eligiblePostNames)}</strong></p>` : ''}<p><a href="${escapeHtml(jobUrl)}">বিস্তারিত দেখুন ও আবেদন করুন</a></p>`;
+          const extraHtml = eligiblePostNames
+            ? `<div style="font-size: 13px; color: #047857; margin-top: 6px;">যোগ্য পদসমূহ: <strong>${escapeHtml(eligiblePostNames)}</strong></div>`
+            : '';
+
+          const rendered = await renderEmailTemplate(
+            'job_match_alert',
+            {
+              name: cand.name || 'প্রার্থী',
+              organization: job.organization,
+              jobTitle,
+              eligiblePositions: eligiblePostNames,
+              jobUrl,
+              extraHtml,
+            },
+            { subject: fallbackSubject, html: fallbackHtml },
+          );
+          if (rendered && !rendered.enabled) {
+            return false;
+          }
+
           const sent = await sendEmailSafely({
             to: emailRecipient,
-            subject: `নতুন নিয়োগ বিজ্ঞপ্তি: ${job.organization} — ${jobTitle}`,
-            html: `<p>প্রিয় ${cand.name || 'প্রার্থী'},</p><p>আপনার শিক্ষাগত যোগ্যতা, বয়স ও জেলা অনুযায়ী <strong>${job.organization}</strong>-এর নতুন নিয়োগ বিজ্ঞপ্তি প্রকাশিত হয়েছে:</p><p><strong>${jobTitle}</strong></p>${eligiblePostNames ? `<p>যোগ্য পদসমূহ: <strong>${eligiblePostNames}</strong></p>` : ''}<p><a href="https://job-portal.moshiur.pro/jobs/${job.slug || job.id}">বিস্তারিত দেখুন ও আবেদন করুন</a></p>`,
+            subject: rendered?.subject || fallbackSubject,
+            html: rendered?.html || fallbackHtml,
           });
           if (!sent) {
             console.warn(`[dispatchJobPublishAlerts] Email delivery returned false for ${emailRecipient}`);
@@ -265,10 +289,27 @@ async function dispatchJobPublishAlerts(job: any) {
       if (!em || !em.includes('@') || notifiedEmails.has(em)) continue;
       notifiedEmails.add(em);
       emailTasks.push(async () => {
+        const jobUrl = `https://job-portal.moshiur.pro/jobs/${job.slug || job.id}`;
+        const fallbackSubject = `জব অ্যালার্ট: ${job.organization} — ${jobTitle}`;
+        const fallbackHtml = `<p><strong>${escapeHtml(job.organization)}</strong>-এর নতুন নিয়োগ বিজ্ঞপ্তি প্রকাশিত হয়েছে:</p><p><strong>${escapeHtml(jobTitle)}</strong></p><p><a href="${escapeHtml(jobUrl)}">বিস্তারিত দেখুন ও আবেদন করুন</a></p>`;
+
+        const rendered = await renderEmailTemplate(
+          'subscriber_job_alert',
+          {
+            organization: job.organization,
+            jobTitle,
+            jobUrl,
+          },
+          { subject: fallbackSubject, html: fallbackHtml },
+        );
+        if (rendered && !rendered.enabled) {
+          return false;
+        }
+
         const sent = await sendEmailSafely({
           to: em,
-          subject: `জব অ্যালার্ট: ${job.organization} — ${jobTitle}`,
-          html: `<p><strong>${job.organization}</strong>-এর নতুন নিয়োগ বিজ্ঞপ্তি প্রকাশিত হয়েছে:</p><p><strong>${jobTitle}</strong></p><p><a href="https://job-portal.moshiur.pro/jobs/${job.slug || job.id}">বিস্তারিত দেখুন ও আবেদন করুন</a></p>`,
+          subject: rendered?.subject || fallbackSubject,
+          html: rendered?.html || fallbackHtml,
         });
         if (!sent) {
           console.warn(`[dispatchJobPublishAlerts] Subscriber email delivery returned false for ${em}`);
@@ -884,11 +925,36 @@ export const adminService = {
               (application.paymentMethod || '').toLowerCase() === 'wallet'
                 ? Number(application.totalPaid || 0)
                 : Number(application.splitWalletAmount || 0);
-            sendEmailSafely({
-              to: cand.email,
-              subject: `আবেদন বাতিল ও রিফান্ড রসিদ (${application.trackingNumber})`,
-              html: `<p>প্রিয় ${cand.name || 'প্রার্থী'},</p><p>আপনার আবেদন (ট্র্যাকিং: <strong>${application.trackingNumber}</strong>) বাতিল করা হয়েছে।${refundAmt > 0 ? ` পরিশোধিত <strong>৳${refundAmt}</strong> আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।` : ''}</p>`,
-            }).catch(() => {});
+            const refundNote = refundAmt > 0
+              ? `পরিশোধিত ৳${refundAmt} আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।`
+              : '';
+            const extraHtml = refundAmt > 0
+              ? `<div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 14px; color: #991b1b; font-size: 13px;">পরিশোধিত <strong>৳${refundAmt}</strong> আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।</div>`
+              : '';
+            const fallbackSubject = `আবেদন বাতিল ও রিফান্ড রসিদ (${application.trackingNumber})`;
+            const fallbackHtml = `<p>প্রিয় ${escapeHtml(cand.name || 'প্রার্থী')},</p><p>আপনার আবেদন (ট্র্যাকিং: <strong>${escapeHtml(application.trackingNumber)}</strong>) বাতিল করা হয়েছে।${refundAmt > 0 ? ` পরিশোধিত <strong>৳${refundAmt}</strong> আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।` : ''}</p>`;
+
+            renderEmailTemplate(
+              'application_cancelled_refund',
+              {
+                name: cand.name || 'প্রার্থী',
+                trackingNumber: application.trackingNumber,
+                refundAmount: refundAmt > 0 ? refundAmt : '',
+                refundNote,
+                dashboardUrl: 'https://job-portal.moshiur.pro/dashboard/applications',
+                extraHtml,
+              },
+              { subject: fallbackSubject, html: fallbackHtml },
+            )
+              .then((rendered) => {
+                if (!rendered || !rendered.enabled) return;
+                return sendEmailSafely({
+                  to: cand.email!,
+                  subject: rendered.subject,
+                  html: rendered.html,
+                });
+              })
+              .catch(() => {});
           }
         })
         .catch(() => {});
@@ -907,11 +973,34 @@ export const adminService = {
         .then((fullApp) => {
           if (!fullApp?.candidate?.email) return;
           const jobTitle = fullApp.job?.titleBn || fullApp.job?.title || fullApp.positionName;
-          sendEmailSafely({
-            to: fullApp.candidate.email,
-            subject: `প্রবেশপত্র (Admit Card) প্রকাশিত — ${fullApp.job?.organization || ''} (${fullApp.trackingNumber})`,
-            html: `<p>প্রিয় ${fullApp.candidate.name || 'প্রার্থী'},</p><p><strong>${fullApp.job?.organization || ''}</strong>-এর <strong>${jobTitle}</strong> পদের প্রবেশপত্র (Admit Card) প্রকাশিত হয়েছে।</p><p>ট্র্যাকিং নং: <strong>${fullApp.trackingNumber}</strong>${fullApp.rollNumber ? `<br/>রোল নং: <strong>${fullApp.rollNumber}</strong>` : ''}</p><p><a href="https://job-portal.moshiur.pro/dashboard/applications">ড্যাশবোর্ড থেকে প্রবেশপত্র ডাউনলোড করুন</a></p>`,
-          }).catch(() => {});
+          const rollHtml = fullApp.rollNumber
+            ? `<div style="margin-top: 4px;">রোল নং: <strong>${escapeHtml(fullApp.rollNumber)}</strong></div>`
+            : '';
+          const fallbackSubject = `প্রবেশপত্র (Admit Card) প্রকাশিত — ${fullApp.job?.organization || ''} (${fullApp.trackingNumber})`;
+          const fallbackHtml = `<p>প্রিয় ${escapeHtml(fullApp.candidate.name || 'প্রার্থী')},</p><p><strong>${escapeHtml(fullApp.job?.organization || '')}</strong>-এর <strong>${escapeHtml(jobTitle)}</strong> পদের প্রবেশপত্র (Admit Card) প্রকাশিত হয়েছে।</p><p>ট্র্যাকিং নং: <strong>${escapeHtml(fullApp.trackingNumber)}</strong>${fullApp.rollNumber ? `<br/>রোল নং: <strong>${escapeHtml(fullApp.rollNumber)}</strong>` : ''}</p><p><a href="https://job-portal.moshiur.pro/dashboard/applications">ড্যাশবোর্ড থেকে প্রবেশপত্র ডাউনলোড করুন</a></p>`;
+
+          renderEmailTemplate(
+            'admit_card_published',
+            {
+              name: fullApp.candidate.name || 'প্রার্থী',
+              organization: fullApp.job?.organization || '',
+              jobTitle,
+              trackingNumber: fullApp.trackingNumber,
+              rollNumber: fullApp.rollNumber || '',
+              dashboardUrl: 'https://job-portal.moshiur.pro/dashboard/applications',
+              extraHtml: rollHtml,
+            },
+            { subject: fallbackSubject, html: fallbackHtml },
+          )
+            .then((rendered) => {
+              if (!rendered || !rendered.enabled) return;
+              return sendEmailSafely({
+                to: fullApp.candidate!.email!,
+                subject: rendered.subject,
+                html: rendered.html,
+              });
+            })
+            .catch(() => {});
         })
         .catch(() => {});
     }
@@ -1061,15 +1150,35 @@ export const adminService = {
 
     const metaFields = [
       'seoTitle', 'seoDescription', 'seoKeywords', 'logo', 'circularImage',
+      'featuredImage', 'ogImage', 'schemaMode', 'customSchema',
       'bengaliDescription', 'applicationInstructions', 'requirements',
       'documentsRequired', 'selectionProcess', 'faqItems', 'smsPrefix',
       'smsFormat', 'feeRange', 'applicationStartDate', 'applicationStartTime',
       'deadlineTime', 'feePaymentDeadline', 'referenceNumber', 'quotaRules',
+      'allowedQuotas', 'examDate', 'examDateNote',
       'jobType', 'jobLocation', 'eligibleDistricts', 'submissionChannel',
       'externalApplyUrl', 'experience',
     ];
     for (const mf of metaFields) {
       if (data[mf] !== undefined) baseInstructions[mf] = data[mf];
+    }
+
+    if (data.allowedQuotas !== undefined) {
+      const normalizedQuotas = Array.isArray(data.allowedQuotas)
+        ? Array.from(new Set(data.allowedQuotas.map((q: any) => String(q || '').trim()).filter(Boolean)))
+        : [];
+      eligibility.allowedQuotas = normalizedQuotas;
+      baseInstructions.allowedQuotas = normalizedQuotas;
+    }
+    if (data.examDate !== undefined) {
+      const cleanExamDate = String(data.examDate || '').trim();
+      eligibility.examDate = cleanExamDate;
+      baseInstructions.examDate = cleanExamDate;
+    }
+    if (data.examDateNote !== undefined) {
+      const cleanExamDateNote = String(data.examDateNote || '').trim();
+      eligibility.examDateNote = cleanExamDateNote;
+      baseInstructions.examDateNote = cleanExamDateNote;
     }
 
     if (data.jobType !== undefined) eligibility.jobType = String(data.jobType).toUpperCase();
@@ -1242,6 +1351,9 @@ export const adminService = {
       data.maxAge !== undefined ||
       data.ageCutOffDate !== undefined ||
       data.allowThirdDivision !== undefined ||
+      data.allowedQuotas !== undefined ||
+      data.examDate !== undefined ||
+      data.examDateNote !== undefined ||
       data.jobType !== undefined ||
       data.jobLocation !== undefined ||
       data.eligibleDistricts !== undefined ||
@@ -1278,6 +1390,17 @@ export const adminService = {
       if (hasValidNum(data.maxAge)) nextElig.maxAge = Number(data.maxAge);
       if (data.ageCutOffDate !== undefined) nextElig.ageCutOffDate = data.ageCutOffDate;
       if (data.allowThirdDivision !== undefined) nextElig.allowThirdDivision = Boolean(data.allowThirdDivision);
+      if (data.allowedQuotas !== undefined) {
+        nextElig.allowedQuotas = Array.isArray(data.allowedQuotas)
+          ? Array.from(new Set(data.allowedQuotas.map((q: any) => String(q || '').trim()).filter(Boolean)))
+          : [];
+      }
+      if (data.examDate !== undefined && data.examDate !== null) {
+        nextElig.examDate = String(data.examDate).trim();
+      }
+      if (data.examDateNote !== undefined && data.examDateNote !== null) {
+        nextElig.examDateNote = String(data.examDateNote).trim();
+      }
       updatePayload.eligibility = nextElig;
 
       const basePositions = Array.isArray(data.positions)
@@ -1340,17 +1463,27 @@ export const adminService = {
     const mergedInstructions: Record<string, any> = { ...existingInstrObj, ...incomingInstrObj };
     const metaFields = [
       'seoTitle', 'seoDescription', 'seoKeywords', 'logo', 'circularImage',
+      'featuredImage', 'ogImage', 'schemaMode', 'customSchema',
       'bengaliDescription', 'applicationInstructions', 'requirements',
       'documentsRequired', 'selectionProcess', 'faqItems', 'smsPrefix',
       'smsFormat', 'feeRange', 'applicationStartDate', 'applicationStartTime',
       'deadlineTime', 'feePaymentDeadline', 'referenceNumber', 'quotaRules',
+      'allowedQuotas', 'examDate', 'examDateNote',
       'jobType', 'jobLocation', 'eligibleDistricts', 'submissionChannel',
       'externalApplyUrl', 'experience',
     ];
     let hasMetaUpdate = Object.keys(incomingInstrObj).length > 0;
     for (const mf of metaFields) {
       if (data[mf] !== undefined) {
-        mergedInstructions[mf] = data[mf];
+        if (mf === 'allowedQuotas') {
+          mergedInstructions[mf] = Array.isArray(data[mf])
+            ? Array.from(new Set(data[mf].map((q: any) => String(q || '').trim()).filter(Boolean)))
+            : [];
+        } else if (mf === 'examDate' || mf === 'examDateNote') {
+          mergedInstructions[mf] = String(data[mf] || '').trim();
+        } else {
+          mergedInstructions[mf] = data[mf];
+        }
         hasMetaUpdate = true;
       }
     }
