@@ -188,6 +188,24 @@ export const jobController = {
     });
   }),
 
+  proposeExamDate: catchAsync(async (req: Request, res: Response) => {
+    const result = await jobService.proposeExamDate(req.params.id, {
+      examDate: req.body?.examDate,
+      note: req.body?.note,
+      sourceUrl: req.body?.sourceUrl,
+      userId: req.user?.candidateId,
+      reporterName: req.body?.reporterName || req.user?.name,
+      reporterEmail: req.body?.reporterEmail || req.user?.email,
+    });
+
+    return res.status(status.CREATED).json({
+      success: true,
+      message: result.message,
+      proposal: result.proposal,
+      data: result.proposal,
+    });
+  }),
+
   downloadJobPdf: catchAsync(async (req: Request, res: Response) => {
     const result = await jobService.getJobDownloadInfo(req.params.id);
     if (result.redirectUrl) {
