@@ -51,6 +51,7 @@ router.patch('/applications/:id', adminController.updateApplicationStatus);
 router.post('/applications/:id/send-email', catchAsync(async (req, res) => {
   const { prisma } = await import('../../lib/prisma');
   const { sendEmailSafely } = await import('../../utils/mailer');
+  const { renderEmailTemplate, escapeHtml } = await import('../../utils/emailTemplates');
   const id = String(req.params.id || '').trim();
   if (!id) {
     return res.status(400).json({ success: false, error: 'আবেদন আইডি প্রয়োজন।' });
@@ -100,7 +101,7 @@ router.post('/applications/:id/send-email', catchAsync(async (req, res) => {
       ? 'পেমেন্ট যাচাইয়ের অপেক্ষায়'
       : 'বাতিল';
 
-  const subject = `চাকরি সেবা — "${jobTitle}" আবেদনের আপডেট ও রসিদ (${app.id})`;
+  const fallbackSubject = `চাকরি সেবা — "${jobTitle}" আবেদনের আপডেট ও রসিদ (${app.id})`;
   const text = [
     `আসসালামু আলাইকুম ${candidateName},`,
     '',
@@ -117,7 +118,22 @@ router.post('/applications/:id/send-email', catchAsync(async (req, res) => {
     .filter(Boolean)
     .join('\n');
 
-  const html = `
+  const extraRowsHtml = [
+    trackingId
+      ? `<tr><td style="padding: 8px 12px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">ইউজার/ট্র্যাকিং আইডি</td><td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-family: monospace;">${escapeHtml(trackingId)}</td></tr>`
+      : '',
+    password
+      ? `<tr><td style="padding: 8px 12px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">পাসওয়ার্ড / পিন</td><td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-family: monospace;">${escapeHtml(password)}</td></tr>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const actionButtonHtml = slipUrl
+    ? `<p><a href="${escapeHtml(slipUrl)}" style="display: inline-block; padding: 10px 18px; background: #047857; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600;">অফিশিয়াল স্লিপ ডাউনলোড করুন</a></p>`
+    : '';
+
+  const fallbackHtml = `
     <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #ffffff;">
       <div style="background: #065f46; color: #ffffff; padding: 20px 24px;">
         <h2 style="margin: 0; font-size: 18px;">চাকরি সেবা (Chakri Sheba)</h2>
@@ -130,16 +146,50 @@ router.post('/applications/:id/send-email', catchAsync(async (req, res) => {
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">আবেদন/রসিদ নং</td><td style="padding: 8px; border: 1px solid #e2e8f0;">CS-${esc(app.id)}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">বর্তমান অবস্থা</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${esc(statusLabel)}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">মোট ফি ও মাধ্যম</td><td style="padding: 8px; border: 1px solid #e2e8f0;">৳${esc(totalAmount)} (${esc(app.paymentMethod || 'N/A')}${trxId ? `, TrxID: ${esc(trxId)}` : ''})</td></tr>
-          ${trackingId ? `<tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">ইউজার/ট্র্যাকিং আইডি</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace;">${esc(trackingId)}</td></tr>` : ''}
-          ${password ? `<tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: 600;">পাসওয়ার্ড / পিন</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace;">${esc(password)}</td></tr>` : ''}
+          ${extraRowsHtml}
         </table>
-        ${slipUrl ? `<p><a href="${esc(slipUrl)}" style="display: inline-block; padding: 10px 18px; background: #047857; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600;">অফিশিয়াল স্লিপ ডাউনলোড করুন</a></p>` : ''}
+        ${actionButtonHtml}
         <p style="margin-bottom: 0; color: #64748b; font-size: 12px;">ধন্যবাদ,<br/>চাকরি সেবা টিম</p>
       </div>
     </div>
   `;
 
-  const sent = await sendEmailSafely({ to: recipientEmail, subject, html, text });
+  const rendered = await renderEmailTemplate(
+    'application_status_slip',
+    {
+      name: candidateName,
+      jobTitle,
+      organization,
+      extraOrg: organization ? ` (${organization})` : '',
+      appId: app.id,
+      statusLabel,
+      totalAmount,
+      paymentMethod: app.paymentMethod || 'N/A',
+      trxId,
+      trxSuffix: trxId ? `, TrxID: ${trxId}` : '',
+      trackingId,
+      password,
+      slipUrl,
+      extraHtml: extraRowsHtml,
+      actionButtonHtml,
+    },
+    { subject: fallbackSubject, html: fallbackHtml },
+  );
+
+  if (rendered && !rendered.enabled) {
+    return res.status(409).json({
+      success: false,
+      disabled: true,
+      error: 'এই ইমেইল টেমপ্লেটটি (application_status_slip) বর্তমানে বন্ধ রয়েছে। ইমেইল টেমপ্লেট সেটিংস থেকে চালু করুন।',
+    });
+  }
+
+  const sent = await sendEmailSafely({
+    to: recipientEmail,
+    subject: rendered?.subject || fallbackSubject,
+    html: rendered?.html || fallbackHtml,
+    text,
+  });
   if (!sent) {
     return res.status(500).json({
       success: false,
@@ -263,6 +313,109 @@ router.put('/social-autopost', checkAuth(UserRole.ADMIN), adminExtendedControlle
 router.patch('/social-autopost', checkAuth(UserRole.ADMIN), adminExtendedController.updateSocialAutoPostSettings);
 router.post('/social-autopost/test', checkAuth(UserRole.ADMIN), adminExtendedController.testSocialAutoPost);
 
+// Editable Email Templates (stored in PlatformSettings.operational.emailTemplates)
+router.get('/email-templates', catchAsync(async (_req, res) => {
+  const { getAllEmailTemplates } = await import('../../utils/emailTemplates');
+  const templates = await getAllEmailTemplates();
+  return res.status(200).json({ success: true, templates });
+}));
+
+router.put('/email-templates/:key', checkAuth(UserRole.ADMIN), catchAsync(async (req, res) => {
+  const {
+    isValidEmailTemplateKey,
+    saveEmailTemplate,
+    getAllEmailTemplates,
+  } = await import('../../utils/emailTemplates');
+  const key = String(req.params.key || '').trim();
+  if (!isValidEmailTemplateKey(key)) {
+    return res.status(404).json({ success: false, message: 'অবৈধ ইমেইল টেমপ্লেট কী।' });
+  }
+  const patch: { subject?: string; html?: string; enabled?: boolean } = {};
+  if (typeof req.body?.subject === 'string') patch.subject = req.body.subject;
+  if (typeof req.body?.html === 'string') patch.html = req.body.html;
+  if (typeof req.body?.enabled === 'boolean') patch.enabled = req.body.enabled;
+
+  const template = await saveEmailTemplate(key, patch);
+  const templates = await getAllEmailTemplates();
+  return res.status(200).json({
+    success: true,
+    message: 'ইমেইল টেমপ্লেট সফলভাবে সংরক্ষণ করা হয়েছে।',
+    template,
+    templates,
+  });
+}));
+
+router.post('/email-templates/:key/reset', checkAuth(UserRole.ADMIN), catchAsync(async (req, res) => {
+  const {
+    isValidEmailTemplateKey,
+    resetEmailTemplate,
+    getAllEmailTemplates,
+  } = await import('../../utils/emailTemplates');
+  const key = String(req.params.key || '').trim();
+  if (!isValidEmailTemplateKey(key)) {
+    return res.status(404).json({ success: false, message: 'অবৈধ ইমেইল টেমপ্লেট কী।' });
+  }
+  const template = await resetEmailTemplate(key);
+  const templates = await getAllEmailTemplates();
+  return res.status(200).json({
+    success: true,
+    message: 'ইমেইল টেমপ্লেট ডিফল্টে রিসেট করা হয়েছে।',
+    template,
+    templates,
+  });
+}));
+
+router.post('/email-templates/:key/test', checkAuth(UserRole.ADMIN), catchAsync(async (req, res) => {
+  const {
+    isValidEmailTemplateKey,
+    getEmailTemplateByKey,
+    buildSampleVars,
+    renderRawTemplate,
+  } = await import('../../utils/emailTemplates');
+  const { sendEmailSafely } = await import('../../utils/mailer');
+  const key = String(req.params.key || '').trim();
+  if (!isValidEmailTemplateKey(key)) {
+    return res.status(404).json({ success: false, message: 'অবৈধ ইমেইল টেমপ্লেট কী।' });
+  }
+  const to = String(req.body?.to || '').trim();
+  if (!to || !to.includes('@')) {
+    return res.status(400).json({ success: false, message: 'সঠিক প্রাপকের ইমেইল ঠিকানা দিন।' });
+  }
+
+  const template = await getEmailTemplateByKey(key);
+  if (!template) {
+    return res.status(404).json({ success: false, message: 'টেমপ্লেট পাওয়া যায়নি।' });
+  }
+
+  const subjectTpl = typeof req.body?.subject === 'string' && req.body.subject.trim()
+    ? req.body.subject
+    : template.subject;
+  const htmlTpl = typeof req.body?.html === 'string' && req.body.html.trim()
+    ? req.body.html
+    : template.html;
+
+  const sampleVars = buildSampleVars(template);
+  const rendered = renderRawTemplate(subjectTpl, htmlTpl, sampleVars);
+
+  const sent = await sendEmailSafely({
+    to,
+    subject: rendered.subject,
+    html: rendered.html,
+  });
+
+  if (!sent) {
+    return res.status(500).json({
+      success: false,
+      message: 'টেস্ট ইমেইল পাঠানো যায়নি। SMTP বা Resend কনফিগারেশন যাচাই করুন।',
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: `টেস্ট ইমেইল সফলভাবে ${to} ঠিকানায় পাঠানো হয়েছে।`,
+  });
+}));
+
 // Audit & Impersonation
 router.get('/audit', adminController.getAudit);
 router.post('/audit', adminController.postAudit);
@@ -369,6 +522,7 @@ router.use('/', adminContentRouter);
 router.get('/analytics', adminExtendedController.getAnalyticsOverview);
 router.get('/seo', adminExtendedController.getPublishingData);
 router.post('/seo/indexnow', adminExtendedController.triggerIndexNow);
+router.post('/seo/google-index', adminExtendedController.triggerGoogleIndex);
 router.post('/indexnow', adminExtendedController.triggerIndexNow);
 router.get('/publishing/analytics', adminExtendedController.getPublishingData);
 router.get('/health', adminExtendedController.getGovernanceOverview);
