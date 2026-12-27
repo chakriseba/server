@@ -2425,7 +2425,12 @@ export const adminService = {
           website: o.websiteUrl || '',
           logoUrl: o.logoUrl || '',
           logo: o.logoUrl || '',
+          subtitle: (o as any).subtitle || '',
           description: o.description || '',
+          metaTitle: (o as any).metaTitle || '',
+          metaDescription: (o as any).metaDescription || '',
+          ogImage: (o as any).ogImage || '',
+          customSchema: (o as any).customSchema || '',
           isVerified: o.isActive,
           verified: o.isActive,
           email: '',
@@ -2442,36 +2447,45 @@ export const adminService = {
   },
 
   createCompany: async (data: any) => {
-    const id = data.id || `comp-${Date.now().toString(36)}`;
-    const companyName = String(data.companyName || data.nameBn || data.name || '').trim();
-    if (!companyName) {
+    const id = data.id || `org-${Date.now().toString(36)}`;
+    const orgName = String(data.name || data.companyName || data.nameBn || '').trim();
+    const orgNameBn = String(data.nameBn || data.name || data.companyName || '').trim();
+    if (!orgName) {
       throw new AppError(status.BAD_REQUEST, 'প্রতিষ্ঠানের নাম প্রদান করুন।');
     }
-    const slug = data.slug || `${companyName.toLowerCase().replace(/[^a-z0-9\u0980-\u09FF]+/g, '-')}-${id.slice(-4)}`;
-    const created = await prisma.companyProfile.create({
+    const rawSlug = String(data.slug || '').trim().toLowerCase().replace(/[^a-z0-9\u0980-\u09FF-]+/g, '-').replace(/^-+|-+$/g, '');
+    const slug = rawSlug || `${orgName.toLowerCase().replace(/[^a-z0-9\u0980-\u09FF]+/g, '-').replace(/^-+|-+$/g, '') || id}`;
+    const orgType = data.type || data.organizationType || 'government';
+    const isActive = data.isVerified !== undefined ? Boolean(data.isVerified) : data.verified !== undefined ? Boolean(data.verified) : true;
+
+    const created = await prisma.organization.create({
       data: {
         id,
-        companyName,
+        name: orgName,
+        nameBn: orgNameBn || orgName,
         slug,
-        type: data.type || data.organizationType || 'private',
+        type: orgType,
         websiteUrl: data.websiteUrl || data.website || null,
         logoUrl: data.logoUrl || data.logo || null,
-        isVerified: data.isVerified !== undefined ? Boolean(data.isVerified) : Boolean(data.verified),
-        email: data.email || data.contactEmail || null,
-        phone: data.phone || data.contactPhone || null,
+        subtitle: data.subtitle || null,
+        description: data.description || null,
+        metaTitle: data.metaTitle || null,
+        metaDescription: data.metaDescription || null,
+        ogImage: data.ogImage || null,
+        customSchema: data.customSchema || null,
+        isActive,
       },
     });
     return {
       ...created,
-      name: created.companyName,
-      nameBn: created.companyName,
-      organizationType: created.type || 'private',
+      companyName: created.name,
+      nameBn: created.nameBn || created.name,
+      organizationType: created.type || 'government',
       website: created.websiteUrl || '',
       logo: created.logoUrl || '',
-      verified: created.isVerified,
-      contactEmail: created.email || '',
-      contactPhone: created.phone || '',
-      status: 'active',
+      verified: created.isActive,
+      isVerified: created.isActive,
+      status: created.isActive ? 'active' : 'suspended',
     };
   },
 
@@ -2523,15 +2537,25 @@ export const adminService = {
     if (!existingOrg) {
       throw new AppError(status.NOT_FOUND, 'প্রতিষ্ঠান পাওয়া যায়নি।');
     }
+    const cleanSlug =
+      data.slug !== undefined && String(data.slug).trim()
+        ? String(data.slug).trim().toLowerCase().replace(/[^a-z0-9\u0980-\u09FF-]+/g, '-').replace(/^-+|-+$/g, '')
+        : undefined;
     const updatedOrg = await prisma.organization.update({
       where: { id },
       data: {
         ...(data.name !== undefined || data.companyName !== undefined ? { name: data.name ?? data.companyName } : {}),
         ...(data.nameBn !== undefined ? { nameBn: data.nameBn } : {}),
+        ...(cleanSlug ? { slug: cleanSlug } : {}),
         ...(data.type !== undefined || data.organizationType !== undefined ? { type: data.type ?? data.organizationType } : {}),
         ...(data.websiteUrl !== undefined || data.website !== undefined ? { websiteUrl: data.websiteUrl ?? data.website ?? null } : {}),
         ...(data.logoUrl !== undefined || data.logo !== undefined ? { logoUrl: data.logoUrl ?? data.logo ?? null } : {}),
-        ...(data.description !== undefined ? { description: data.description } : {}),
+        ...(data.subtitle !== undefined ? { subtitle: data.subtitle || null } : {}),
+        ...(data.description !== undefined ? { description: data.description || null } : {}),
+        ...(data.metaTitle !== undefined ? { metaTitle: data.metaTitle || null } : {}),
+        ...(data.metaDescription !== undefined ? { metaDescription: data.metaDescription || null } : {}),
+        ...(data.ogImage !== undefined ? { ogImage: data.ogImage || null } : {}),
+        ...(data.customSchema !== undefined ? { customSchema: data.customSchema || null } : {}),
         ...(data.verified !== undefined || data.isVerified !== undefined ? { isActive: Boolean(data.verified ?? data.isVerified) } : {}),
       },
     });
