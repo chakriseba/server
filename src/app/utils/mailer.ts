@@ -29,7 +29,7 @@ function getTransporter(): Transporter | null {
 
 export async function sendEmailSafely(payload: EmailPayload): Promise<boolean> {
   if (!payload.to || !payload.to.includes('@')) return false;
-
+  const safeSubject = String(payload.subject || '').replace(/[\r\n]+/g, ' ').trim();
   const resendKey = process.env.RESEND_API_KEY;
   const resendFromAddr =
     process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM || 'চাকরি সেবা <noreply@moshiur.pro>';
@@ -45,7 +45,7 @@ export async function sendEmailSafely(payload: EmailPayload): Promise<boolean> {
         body: JSON.stringify({
           from: resendFromAddr,
           to: [payload.to],
-          subject: payload.subject,
+          subject: safeSubject,
           html: payload.html,
           text: payload.text,
         }),
@@ -79,7 +79,7 @@ export async function sendEmailSafely(payload: EmailPayload): Promise<boolean> {
     await transporter.sendMail({
       from: smtpFromAddr,
       to: payload.to,
-      subject: payload.subject,
+      subject: safeSubject,
       html: payload.html,
       text: payload.text,
     });
