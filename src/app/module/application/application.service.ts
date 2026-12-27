@@ -5,6 +5,7 @@ import AppError from '../../errorHelpers/AppError';
 import { ICreateApplicationPayload } from './application.interface';
 import { ApplicationStatus, DiscountType, TransactionType, TransactionStatus, JobStatus } from '../../../generated/prisma';
 import { sendEmailSafely } from '../../utils/mailer';
+import { renderEmailTemplate, escapeHtml } from '../../utils/emailTemplates';
 import { evaluatePositionEligibility } from '../../utils/eligibility';
 import { toProtectedPrivateUrl } from '../../utils/r2Storage';
 
@@ -361,11 +362,30 @@ export const applicationService = {
       .findUnique({ where: { id: candidateId }, select: { email: true, name: true } })
       .then((cand) => {
         if (cand?.email) {
-          sendEmailSafely({
-            to: cand.email,
-            subject: `আবেদন ও পেমেন্ট রসিদ — ${job.organization} (${trackingNumber})`,
-            html: `<p>প্রিয় ${cand.name || 'প্রার্থী'},</p><p><strong>${job.organization}</strong>-এর <strong>${postName}</strong> পদে আপনার আবেদন সফলভাবে গৃহীত হয়েছে।</p><p>ট্র্যাকিং নম্বর: <strong>${trackingNumber}</strong><br/>মোট পরিশোধিত: <strong>৳${result.totalAmount}</strong></p>`,
-          }).catch(() => {});
+          const fallbackSubject = `আবেদন ও পেমেন্ট রসিদ — ${job.organization} (${trackingNumber})`;
+          const fallbackHtml = `<p>প্রিয় ${escapeHtml(cand.name || 'প্রার্থী')},</p><p><strong>${escapeHtml(job.organization)}</strong>-এর <strong>${escapeHtml(postName)}</strong> পদে আপনার আবেদন সফলভাবে গৃহীত হয়েছে।</p><p>ট্র্যাকিং নম্বর: <strong>${escapeHtml(trackingNumber)}</strong><br/>মোট পরিশোধিত: <strong>৳${result.totalAmount}</strong></p>`;
+
+          renderEmailTemplate(
+            'application_payment_receipt',
+            {
+              name: cand.name || 'প্রার্থী',
+              organization: job.organization,
+              jobTitle: postName,
+              trackingNumber,
+              totalAmount: result.totalAmount,
+              dashboardUrl: 'https://job-portal.moshiur.pro/dashboard/applications',
+            },
+            { subject: fallbackSubject, html: fallbackHtml },
+          )
+            .then((rendered) => {
+              if (!rendered || !rendered.enabled) return;
+              return sendEmailSafely({
+                to: cand.email!,
+                subject: rendered.subject,
+                html: rendered.html,
+              });
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
