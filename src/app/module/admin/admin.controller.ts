@@ -8,6 +8,214 @@ import { CookieUtils } from '../../utils/cookie';
 import { prisma } from '../../lib/prisma';
 import { env } from '../../config/env';
 
+type CategorySeoMeta = {
+  featureImage?: string;
+  ogImage?: string;
+  seoTitle?: string;
+  metaDescription?: string;
+  seoKeywords?: string;
+  schemaMode?: 'auto' | 'custom';
+  customSchema?: string;
+  updatedAt?: string;
+};
+
+const readCategorySeoMap = async (): Promise<Record<string, CategorySeoMeta>> => {
+  try {
+    const settings = await prisma.platformSettings.findUnique({
+      where: { id: 'global' },
+      select: { operational: true },
+    });
+    const operational =
+      settings?.operational && typeof settings.operational === 'object'
+        ? (settings.operational as Record<string, any>)
+        : {};
+    return operational.categorySeo && typeof operational.categorySeo === 'object'
+      ? (operational.categorySeo as Record<string, CategorySeoMeta>)
+      : {};
+  } catch (err: any) {
+    console.warn('[admin.controller] Failed to read categorySeo metadata:', err?.message);
+    return {};
+  }
+};
+
+const extractCategorySeoPatch = (body: any): { hasSeoInput: boolean; meta: CategorySeoMeta } => {
+  const meta: CategorySeoMeta = {};
+  let hasSeoInput = false;
+
+  if (!body || typeof body !== 'object') {
+    return { hasSeoInput, meta };
+  }
+
+  const featureRaw = body.featureImage ?? body.feature_image ?? body.image;
+  if (featureRaw !== undefined) {
+    meta.featureImage = featureRaw === null ? '' : String(featureRaw).trim();
+    hasSeoInput = true;
+  }
+
+  const ogRaw = body.ogImage ?? body.og_image;
+  if (ogRaw !== undefined) {
+    meta.ogImage = ogRaw === null ? '' : String(ogRaw).trim();
+    hasSeoInput = true;
+  }
+
+  const seoTitleRaw = body.seoTitle ?? body.seo_title ?? body.metaTitle ?? body.meta_title;
+  if (seoTitleRaw !== undefined) {
+    meta.seoTitle = seoTitleRaw === null ? '' : String(seoTitleRaw).trim();
+    hasSeoInput = true;
+  }
+
+  const metaDescRaw =
+    body.metaDescription ?? body.meta_description ?? body.seoDescription ?? body.seo_description;
+  if (metaDescRaw !== undefined) {
+    meta.metaDescription = metaDescRaw === null ? '' : String(metaDescRaw).trim();
+    hasSeoInput = true;
+  }
+
+  const keywordsRaw = body.seoKeywords ?? body.seo_keywords ?? body.keywords;
+  if (keywordsRaw !== undefined) {
+    meta.seoKeywords = Array.isArray(keywordsRaw)
+      ? keywordsRaw.map((k) => String(k).trim()).filter(Boolean).join(', ')
+      : keywordsRaw === null
+        ? ''
+        : String(keywordsRaw).trim();
+    hasSeoInput = true;
+  }
+
+  const schemaModeRaw = body.schemaMode ?? body.schema_mode;
+  if (schemaModeRaw !== undefined) {
+    meta.schemaMode = schemaModeRaw === 'custom' ? 'custom' : 'auto';
+    hasSeoInput = true;
+  }
+
+  const customSchemaRaw = body.customSchema ?? body.custom_schema;
+  if (customSchemaRaw !== undefined) {
+    meta.customSchema = customSchemaRaw === null ? '' : String(customSchemaRaw).trim();
+    hasSeoInput = true;
+  }
+
+  return { hasSeoInput, meta };
+};
+
+const writeCategorySeoEntry = async (
+  slug: string,
+  patch: CategorySeoMeta,
+  previousSlug?: string,
+): Promise<CategorySeoMeta> => {
+  const existing = await prisma.platformSettings.findUnique({
+    where: { id: 'global' },
+    select: { operational: true },
+  });
+  const currentOp =
+    existing?.operational && typeof existing.operational === 'object'
+      ? (existing.operational as Record<string, any>)
+      : {};
+  const currentMap: Record<string, CategorySeoMeta> =
+    currentOp.categorySeo && typeof currentOp.categorySeo === 'object'
+      ? { ...(currentOp.categorySeo as Record<string, CategorySeoMeta>) }
+      : {};
+
+  const prevEntry =
+    (previousSlug && currentMap[previousSlug]) || currentMap[slug] || {};
+
+  if (previousSlug && previousSlug !== slug && previousSlug in currentMap) {
+    delete currentMap[previousSlug];
+  }
+
+  const merged: CategorySeoMeta = {
+    ...prevEntry,
+    ...patch,
+    schemaMode: (patch.schemaMode ?? prevEntry.schemaMode) === 'custom' ? 'custom' : 'auto',
+    updatedAt: new Date().toISOString(),
+  };
+
+  currentMap[slug] = merged;
+
+  await prisma.platformSettings.upsert({
+    where: { id: 'global' },
+    update: {
+      operational: {
+        ...currentOp,
+        categorySeo: currentMap,
+      } as any,
+    },
+    create: {
+      id: 'global',
+      operational: {
+        categorySeo: currentMap,
+      } as any,
+    },
+  });
+
+  return merged;
+};
+
+const removeCategorySeoEntry = async (slug?: string | null): Promise<void> => {
+  if (!slug) return;
+  try {
+    const existing = await prisma.platformSettings.findUnique({
+      where: { id: 'global' },
+      select: { operational: true },
+    });
+    const currentOp =
+      existing?.operational && typeof existing.operational === 'object'
+        ? (existing.operational as Record<string, any>)
+        : {};
+    const currentMap =
+      currentOp.categorySeo && typeof currentOp.categorySeo === 'object'
+        ? { ...(currentOp.categorySeo as Record<string, CategorySeoMeta>) }
+        : {};
+    if (!(slug in currentMap)) return;
+    delete currentMap[slug];
+    await prisma.platformSettings.upsert({
+      where: { id: 'global' },
+      update: {
+        operational: {
+          ...currentOp,
+          categorySeo: currentMap,
+        } as any,
+      },
+      create: {
+        id: 'global',
+        operational: {
+          categorySeo: currentMap,
+        } as any,
+      },
+    });
+  } catch (err: any) {
+    console.warn('[admin.controller] Failed to clean up categorySeo metadata:', err?.message);
+  }
+};
+
+const mergeCategorySeo = (cat: any, seoMap: Record<string, CategorySeoMeta>) => {
+  const seo = (cat?.slug && seoMap[cat.slug]) || {};
+  const featureImage = seo.featureImage ?? cat?.image ?? '';
+  const ogImage = seo.ogImage ?? '';
+  const seoTitle = seo.seoTitle ?? cat?.seo_title ?? '';
+  const metaDescription = seo.metaDescription ?? cat?.seo_description ?? '';
+  const seoKeywords = seo.seoKeywords ?? '';
+  const schemaMode: 'auto' | 'custom' = seo.schemaMode === 'custom' ? 'custom' : 'auto';
+  const customSchema = seo.customSchema ?? '';
+
+  return {
+    ...cat,
+    image: featureImage || null,
+    featureImage,
+    ogImage,
+    seoTitle,
+    metaDescription,
+    seoKeywords,
+    schemaMode,
+    customSchema,
+    feature_image: featureImage,
+    og_image: ogImage,
+    seo_title: seoTitle,
+    seo_description: metaDescription,
+    seo_keywords: seoKeywords,
+    schema_mode: schemaMode,
+    custom_schema: customSchema,
+  };
+};
+
 export const adminController = {
   getStats: catchAsync(async (_req: Request, res: Response) => {
     const result = await adminService.getDashboardStats();
@@ -187,7 +395,11 @@ export const adminController = {
 
   // Categories CRUD
   getCategories: catchAsync(async (_req: Request, res: Response) => {
-    const result = await adminService.getAllCategories();
+    const [rows, seoMap] = await Promise.all([
+      adminService.getAllCategories(),
+      readCategorySeoMap(),
+    ]);
+    const result = rows.map((cat: any) => mergeCategorySeo(cat, seoMap));
 
     return res.status(200).json({
       success: true,
@@ -197,7 +409,14 @@ export const adminController = {
   }),
 
   createCategory: catchAsync(async (req: Request, res: Response) => {
-    const result = await adminService.createCategory(req.body);
+    const created = await adminService.createCategory(req.body);
+    const { hasSeoInput, meta } = extractCategorySeoPatch(req.body);
+    let seoMap: Record<string, CategorySeoMeta> = {};
+    if (created?.slug && hasSeoInput) {
+      const savedMeta = await writeCategorySeoEntry(created.slug, meta);
+      seoMap = { [created.slug]: savedMeta };
+    }
+    const result = mergeCategorySeo(created, seoMap);
 
     return res.status(201).json({
       success: true,
@@ -208,7 +427,20 @@ export const adminController = {
   }),
 
   updateCategory: catchAsync(async (req: Request, res: Response) => {
-    const result = await adminService.updateCategory(req.params.id, req.body);
+    const existing = await prisma.category
+      .findUnique({ where: { id: req.params.id }, select: { slug: true } })
+      .catch(() => null);
+    const updated = await adminService.updateCategory(req.params.id, req.body);
+    const { hasSeoInput, meta } = extractCategorySeoPatch(req.body);
+    const slugChanged = Boolean(existing?.slug && updated?.slug && existing.slug !== updated.slug);
+    let seoMap: Record<string, CategorySeoMeta> = {};
+    if (updated?.slug && (hasSeoInput || slugChanged)) {
+      const savedMeta = await writeCategorySeoEntry(updated.slug, meta, existing?.slug);
+      seoMap = { [updated.slug]: savedMeta };
+    } else {
+      seoMap = await readCategorySeoMap();
+    }
+    const result = mergeCategorySeo(updated, seoMap);
 
     return res.status(200).json({
       success: true,
@@ -219,8 +451,12 @@ export const adminController = {
   }),
 
   deleteCategory: catchAsync(async (req: Request, res: Response) => {
+    const existing = await prisma.category
+      .findUnique({ where: { id: req.params.id }, select: { slug: true } })
+      .catch(() => null);
     const reassignTo = (req.query.reassignTo || req.body?.reassignTo) as string | undefined;
     await adminService.deleteCategory(req.params.id, reassignTo);
+    await removeCategorySeoEntry(existing?.slug);
 
     return res.status(200).json({
       success: true,
