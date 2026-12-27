@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Request, Response } from 'express';
 import status from 'http-status';
 import { catchAsync } from '../../shared/catchAsync';
@@ -9,6 +10,7 @@ import { adminExtendedService } from './admin.extended.service';
 import { uploadAndRemoveLocalIfR2 } from '../../utils/r2Storage';
 import { runPrivateR2Backfill } from '../../utils/r2Backfill';
 import { sendEmailSafely } from '../../utils/mailer';
+import { renderEmailTemplate, escapeHtml } from '../../utils/emailTemplates';
 import {
   dispatchSocialAutoPost,
   getSocialAutoPostSettings,
@@ -42,11 +44,34 @@ export const adminExtendedController = {
 
       if (isAdmit && updatedApp.candidate?.email) {
         const jobTitle = updatedApp.job?.titleBn || updatedApp.job?.title || updatedApp.positionName;
-        sendEmailSafely({
-          to: updatedApp.candidate.email,
-          subject: `প্রবেশপত্র (Admit Card) প্রকাশিত — ${updatedApp.job?.organization || ''} (${updatedApp.trackingNumber})`,
-          html: `<p>প্রিয় ${updatedApp.candidate.name || 'প্রার্থী'},</p><p><strong>${updatedApp.job?.organization || ''}</strong>-এর <strong>${jobTitle}</strong> পদের প্রবেশপত্র (Admit Card) আপনার ড্যাশবোর্ডে যুক্ত করা হয়েছে।</p><p>ট্র্যাকিং নং: <strong>${updatedApp.trackingNumber}</strong>${updatedApp.rollNumber ? `<br/>রোল নং: <strong>${updatedApp.rollNumber}</strong>` : ''}</p><p><a href="https://job-portal.moshiur.pro/dashboard/applications">ড্যাশবোর্ড থেকে প্রবেশপত্র ডাউনলোড করুন</a></p>`,
-        }).catch(() => {});
+        const rollHtml = updatedApp.rollNumber
+          ? `<div style="margin-top: 4px;">রোল নং: <strong>${escapeHtml(updatedApp.rollNumber)}</strong></div>`
+          : '';
+        const fallbackSubject = `প্রবেশপত্র (Admit Card) প্রকাশিত — ${updatedApp.job?.organization || ''} (${updatedApp.trackingNumber})`;
+        const fallbackHtml = `<p>প্রিয় ${escapeHtml(updatedApp.candidate.name || 'প্রার্থী')},</p><p><strong>${escapeHtml(updatedApp.job?.organization || '')}</strong>-এর <strong>${escapeHtml(jobTitle)}</strong> পদের প্রবেশপত্র (Admit Card) আপনার ড্যাশবোর্ডে যুক্ত করা হয়েছে।</p><p>ট্র্যাকিং নং: <strong>${escapeHtml(updatedApp.trackingNumber)}</strong>${updatedApp.rollNumber ? `<br/>রোল নং: <strong>${escapeHtml(updatedApp.rollNumber)}</strong>` : ''}</p><p><a href="https://job-portal.moshiur.pro/dashboard/applications">ড্যাশবোর্ড থেকে প্রবেশপত্র ডাউনলোড করুন</a></p>`;
+
+        renderEmailTemplate(
+          'admit_card_published',
+          {
+            name: updatedApp.candidate.name || 'প্রার্থী',
+            organization: updatedApp.job?.organization || '',
+            jobTitle,
+            trackingNumber: updatedApp.trackingNumber,
+            rollNumber: updatedApp.rollNumber || '',
+            dashboardUrl: 'https://job-portal.moshiur.pro/dashboard/applications',
+            extraHtml: rollHtml,
+          },
+          { subject: fallbackSubject, html: fallbackHtml },
+        )
+          .then((rendered) => {
+            if (!rendered || !rendered.enabled) return;
+            return sendEmailSafely({
+              to: updatedApp.candidate!.email!,
+              subject: rendered.subject,
+              html: rendered.html,
+            });
+          })
+          .catch(() => {});
       }
     }
 
@@ -247,7 +272,14 @@ export const adminExtendedController = {
       ];
     }
 
-    const key = process.env.INDEXNOW_KEY || 'chakrisheba-indexnow-2026';
+    const cleanKey = (value: unknown): string => {
+      const s = typeof value === 'string' ? value.trim() : '';
+      return /^[a-zA-Z0-9-]{8,128}$/.test(s) ? s : '';
+    };
+    const settings = await adminService.getPlatformSettings().catch(() => null);
+    const settingsKey = cleanKey((settings as any)?.seo?.indexNowKey || (settings as any)?.seoDefaults?.indexNowKey);
+    const key = settingsKey || cleanKey(process.env.INDEXNOW_KEY) || 'chakrisheba-indexnow-2026';
+    const keyLocation = `${baseUrl}/indexnow.txt`;
     let upstreamStatus = 200;
     try {
       const resp = await fetch('https://api.indexnow.org/indexnow', {
@@ -256,7 +288,7 @@ export const adminExtendedController = {
         body: JSON.stringify({
           host,
           key,
-          keyLocation: `${baseUrl}/${key}.txt`,
+          keyLocation,
           urlList: urlList.slice(0, 100),
         }),
         signal: AbortSignal.timeout(5000),
@@ -269,6 +301,7 @@ export const adminExtendedController = {
     await recordAdminAudit('TRIGGER_INDEXNOW', 'SEO', 'indexnow', {
       submittedCount: urlList.length,
       upstreamStatus,
+      keyLocation,
     });
 
     return res.status(200).json({
@@ -276,7 +309,146 @@ export const adminExtendedController = {
       message: `${urlList.length}টি ইউআরএল IndexNow-তে সাবমিট করা হয়েছে।`,
       submittedCount: urlList.length,
       urls: urlList,
+      keyLocation,
       upstreamStatus,
+    });
+  }),
+
+  triggerGoogleIndex: catchAsync(async (req: Request, res: Response) => {
+    const clientEmail = String(process.env.GOOGLE_INDEXING_CLIENT_EMAIL || '').trim();
+    const rawPrivateKey = String(process.env.GOOGLE_INDEXING_PRIVATE_KEY || '').trim();
+
+    if (!clientEmail || !rawPrivateKey) {
+      const msg =
+        'Google Indexing API এখনো কনফিগার করা হয়নি। সার্ভারের .env ফাইলে GOOGLE_INDEXING_CLIENT_EMAIL এবং GOOGLE_INDEXING_PRIVATE_KEY (Google Cloud Service Account) যুক্ত করুন এবং Google Search Console-এ উক্ত ইমেইলটিকে Owner হিসেবে যোগ করুন।';
+      return res.status(400).json({
+        success: false,
+        configured: false,
+        message: msg,
+        error: msg,
+      });
+    }
+
+    const baseUrl = (process.env.FRONTEND_URL || 'https://job-portal.moshiur.pro').replace(/\/+$/, '');
+    const rawUrl = String(req.body?.url || '').trim();
+    const normalizedUrl = rawUrl
+      ? /^https?:\/\//i.test(rawUrl)
+        ? rawUrl
+        : `${baseUrl}${rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`}`
+      : '';
+
+    let targetUrl: string;
+    try {
+      const parsed = new URL(normalizedUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Invalid protocol');
+      }
+      targetUrl = parsed.toString();
+    } catch {
+      return res.status(400).json({
+        success: false,
+        configured: true,
+        message: 'সঠিক সম্পূর্ণ URL প্রদান করুন (যেমন: https://job-portal.moshiur.pro/jobs/...)।',
+        error: 'Invalid URL',
+      });
+    }
+
+    const notificationType = req.body?.type === 'URL_DELETED' ? 'URL_DELETED' : 'URL_UPDATED';
+    const privateKey = rawPrivateKey.replace(/\\n/g, '\n');
+
+    const toBase64Url = (input: string | Buffer) =>
+      Buffer.from(input)
+        .toString('base64')
+        .replace(/=/g, '')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_');
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = toBase64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+    const claimSet = toBase64Url(
+      JSON.stringify({
+        iss: clientEmail,
+        scope: 'https://www.googleapis.com/auth/indexing',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat: nowSec,
+        exp: nowSec + 3600,
+      }),
+    );
+    const unsignedJwt = `${header}.${claimSet}`;
+
+    let signature: string;
+    try {
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(unsignedJwt);
+      signer.end();
+      signature = toBase64Url(signer.sign(privateKey));
+    } catch {
+      return res.status(400).json({
+        success: false,
+        configured: true,
+        message: 'GOOGLE_INDEXING_PRIVATE_KEY সঠিক PEM ফরম্যাটে নেই। কী-টি পুনরায় যাচাই করুন।',
+        error: 'Invalid private key format',
+      });
+    }
+
+    const jwtAssertion = `${unsignedJwt}.${signature}`;
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: jwtAssertion,
+      }).toString(),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const tokenJson: any = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenJson?.access_token) {
+      return res.status(502).json({
+        success: false,
+        configured: true,
+        message: 'Google OAuth টোকেন সংগ্রহে ব্যর্থ হয়েছে। Service Account ইমেইল ও প্রাইভেট কী যাচাই করুন।',
+        error: tokenJson?.error_description || tokenJson?.error || 'Failed to obtain access token',
+      });
+    }
+
+    const publishRes = await fetch('https://indexing.googleapis.com/v3/urlNotifications:publish', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      },
+      body: JSON.stringify({
+        url: targetUrl,
+        type: notificationType,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const publishJson: any = await publishRes.json().catch(() => ({}));
+    if (!publishRes.ok) {
+      return res.status(publishRes.status).json({
+        success: false,
+        configured: true,
+        message: `Google Indexing API ত্রুটি: ${publishJson?.error?.message || 'URL সাবমিট করা যায়নি।'}`,
+        error: publishJson?.error?.message || 'Google Indexing API request failed',
+        details: publishJson,
+      });
+    }
+
+    await recordAdminAudit('TRIGGER_GOOGLE_INDEX', 'SEO', 'google-index', {
+      url: targetUrl,
+      type: notificationType,
+    });
+
+    return res.status(200).json({
+      success: true,
+      configured: true,
+      message: `${targetUrl} সফলভাবে Google Instant Indexing-এ পাঠানো হয়েছে (${notificationType})!`,
+      url: targetUrl,
+      type: notificationType,
+      data: publishJson,
     });
   }),
 
