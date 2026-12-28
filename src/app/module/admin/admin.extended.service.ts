@@ -78,13 +78,23 @@ export const adminExtendedService = {
   },
 
   getGovernanceOverview: async (timeframe?: string) => {
-    const days = timeframe === '7d' ? 7 : timeframe === '30d' ? 30 : 1;
-    const since = new Date(Date.now() - days * 86400000);
+    const tf = String(timeframe || '24h').toLowerCase().trim();
+    const days =
+      tf === 'all'
+        ? null
+        : tf === '90d'
+        ? 90
+        : tf === '30d'
+        ? 30
+        : tf === '7d'
+        ? 7
+        : 1;
+    const since = days === null ? null : new Date(Date.now() - days * 86400000);
     const [pendingReports, openTickets, unverifiedDocs, auditLogsCount, expiredOpenJobs, recentAudits, totalJobs, totalCandidates] = await Promise.all([
       prisma.jobReport.count({ where: { status: 'pending' } }),
       prisma.contactMessage.count({ where: { status: { in: ['unread', 'open', 'pending'] } } }),
       prisma.candidateDocument.count({ where: { verificationStatus: 'pending' } }),
-      prisma.adminAuditLog.count({ where: { createdAt: { gte: since } } }),
+      prisma.adminAuditLog.count(since ? { where: { createdAt: { gte: since } } } : undefined),
       prisma.jobCircular.count({ where: { status: JobStatus.PUBLISHED, deadline: { lt: new Date() } } }),
       prisma.adminAuditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 20 }),
       prisma.jobCircular.count({ where: { deletedAt: null } }),
@@ -103,6 +113,7 @@ export const adminExtendedService = {
     }));
 
     return {
+      timeframe: days === null ? 'all' : `${days}d`,
       complianceScore,
       pendingAudits: pendingReports + expiredOpenJobs,
       openTickets,
@@ -236,9 +247,10 @@ export const adminExtendedService = {
     startOfMonth.setHours(0, 0, 0, 0);
     const activePeriod = period && /^\d{4}-\d{2}$/.test(period) ? period : new Date().toISOString().slice(0, 7);
 
-    const [expenses, budgetRow, mediaAgg, appCalls24h, searchCalls24h, totalCandidates, newCandidatesThisMonth, totalPublishedJobs, publishedJobsThisMonth, smsCount, emailCount] = await Promise.all([
+    const [expenses, budgetRow, platformSettingsRow, mediaAgg, appCalls24h, searchCalls24h, totalCandidates, newCandidatesThisMonth, totalPublishedJobs, publishedJobsThisMonth, smsCount, emailCount] = await Promise.all([
       prisma.expenseRecord.findMany({ orderBy: { incurredAt: 'desc' }, take: 200 }),
       prisma.operationBudget.findUnique({ where: { id: 'global' } }),
+      prisma.platformSettings.findUnique({ where: { id: 'global' }, select: { operational: true } }).catch(() => null),
       prisma.mediaItem.aggregate({ _sum: { fileSize: true }, _count: { id: true } }),
       prisma.applicationRequest.count({ where: { submittedAt: { gte: new Date(Date.now() - 86400000) } } }),
       prisma.searchAnalyticsLog.count({ where: { createdAt: { gte: new Date(Date.now() - 86400000) } } }),
@@ -252,6 +264,20 @@ export const adminExtendedService = {
 
     const budget = budgetRow || (await prisma.operationBudget.create({ data: { id: 'global' } }));
     const allocated = Number(budget.monthlyBudget || 45000);
+    const opObj =
+      platformSettingsRow?.operational && typeof platformSettingsRow.operational === 'object'
+        ? (platformSettingsRow.operational as Record<string, any>)
+        : {};
+    const rawAlertThreshold = Number(opObj.alertThresholdPercent ?? opObj.budgetAlertThresholdPercent);
+    const alertThresholdPercent =
+      Number.isFinite(rawAlertThreshold) && rawAlertThreshold >= 1 && rawAlertThreshold <= 100
+        ? rawAlertThreshold
+        : 80;
+    const rawCriticalThreshold = Number(opObj.criticalThresholdPercent);
+    const criticalThresholdPercent =
+      Number.isFinite(rawCriticalThreshold) && rawCriticalThreshold >= alertThresholdPercent && rawCriticalThreshold <= 200
+        ? rawCriticalThreshold
+        : 100;
 
     const allMappedExpenses = expenses.map((e) => {
       let meta: any = {};
@@ -326,8 +352,8 @@ export const adminExtendedService = {
       config: {
         monthlyBudgetBdt: allocated,
         annualBudgetBdt: allocated * 12,
-        alertThresholdPercent: 80,
-        criticalThresholdPercent: 100,
+        alertThresholdPercent,
+        criticalThresholdPercent,
         updatedAt: budget.updatedAt.toISOString(),
         updatedBy: budget.updatedBy || 'ADMIN-SUPER',
       },
@@ -340,7 +366,7 @@ export const adminExtendedService = {
         varianceBdt: allocated - projectedTotalBdt,
         burnRatePercent,
         isOverBudget: projectedTotalBdt > allocated,
-        isNearThreshold: burnRatePercent >= 80 && projectedTotalBdt <= allocated,
+        isNearThreshold: burnRatePercent >= alertThresholdPercent && projectedTotalBdt <= allocated,
         categoryBreakdown,
         providerBreakdown: [],
         activeAlerts: projectedTotalBdt > allocated ? ['মাসিক বাজেট সীমা অতিক্রম করেছে!'] : [],
@@ -395,6 +421,9 @@ export const adminExtendedService = {
     if (!email || !name) {
       throw new AppError(status.BAD_REQUEST, 'নাম এবং ইমেইল প্রদান করা আবশ্যক।');
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(status.BAD_REQUEST, 'সঠিক ইমেইল ঠিকানা প্রদান করুন।');
+    }
     const existing = await prisma.candidate.findUnique({ where: { email } });
     if (existing) {
       throw new AppError(status.CONFLICT, 'এই ইমেইলে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে।');
@@ -414,6 +443,36 @@ export const adminExtendedService = {
     const rawBalance = Number(data.walletBalance ?? 0);
     const walletBalance = Number.isFinite(rawBalance) && rawBalance >= 0 ? rawBalance : 0;
 
+    const rawAccountStatus = String(data.accountStatus || data.status || 'ACTIVE').toUpperCase();
+    const safeStatus: UserStatus =
+      rawAccountStatus === 'INACTIVE'
+        ? UserStatus.INACTIVE
+        : rawAccountStatus === 'SUSPENDED'
+        ? UserStatus.SUSPENDED
+        : rawAccountStatus === 'DELETED'
+        ? UserStatus.DELETED
+        : UserStatus.ACTIVE;
+
+    const normalizedQuota = data.quota
+      ? (() => {
+          const q = String(data.quota).trim().toLowerCase();
+          return q === 'ethnic_minority' ? 'tribal' : q === 'freedom-fighter' ? 'freedom_fighter' : q || 'none';
+        })()
+      : 'none';
+
+    const rawDob = data.dateOfBirth ?? data.dob;
+    const cleanDob = typeof rawDob === 'string' && rawDob.trim() ? rawDob.trim() : null;
+    const cleanGender = typeof data.gender === 'string' && data.gender.trim() ? data.gender.trim().toLowerCase() : 'male';
+    const cleanEducationLevel =
+      typeof data.educationLevel === 'string' && data.educationLevel.trim() ? data.educationLevel.trim() : null;
+    const basePrefs =
+      data.careerPreferences && typeof data.careerPreferences === 'object' && !Array.isArray(data.careerPreferences)
+        ? { ...(data.careerPreferences as Record<string, any>) }
+        : {};
+    if (cleanEducationLevel) {
+      basePrefs.educationLevel = cleanEducationLevel;
+    }
+
     const created = await prisma.candidate.create({
       data: {
         email,
@@ -422,20 +481,29 @@ export const adminExtendedService = {
         nameBn: data.nameBn || null,
         phone: data.phone || null,
         nid: data.nid || data.nidNumber || null,
+        dob: cleanDob,
+        gender: cleanGender,
+        quota: normalizedQuota,
         passwordHash,
         role: safeRole,
-        status: UserStatus.ACTIVE,
+        status: safeStatus,
         isEmailVerified: data.isEmailVerified !== false,
         isVerified: Boolean(data.isVerified),
         walletBalance,
         district: data.district || 'ঢাকা',
-        division: data.division || 'ঢাকা',
+        division: resolveDivisionForDistrict(data.district || 'ঢাকা', data.division || 'ঢাকা'),
         adminNote: data.adminNote || null,
+        ...(Object.keys(basePrefs).length > 0 ? { careerPreferences: basePrefs } : {}),
       },
     });
     await recordAdminAudit('CREATE_CANDIDATE', 'Candidate', created.id, { email });
     const { passwordHash: _, ...safe } = created;
-    return { ...safe, walletBalance: Number(safe.walletBalance) };
+    return {
+      ...safe,
+      walletBalance: Number(safe.walletBalance),
+      educationLevel: cleanEducationLevel || undefined,
+      accountStatus: String(safe.status || 'ACTIVE').toLowerCase(),
+    };
   },
 
   updateCandidateByAdmin: async (candidateId: string, data: any, actorRole?: string) => {
@@ -2296,6 +2364,33 @@ export const adminExtendedService = {
     if (rawMonthly !== undefined) update.monthlyBudget = Number(rawMonthly);
     if (data.marketingCap !== undefined) update.marketingCap = Number(data.marketingCap);
     if (data.infraCap !== undefined) update.infraCap = Number(data.infraCap);
+
+    if (data.alertThresholdPercent !== undefined || data.criticalThresholdPercent !== undefined) {
+      const existingSettings = await prisma.platformSettings
+        .findUnique({ where: { id: 'global' }, select: { operational: true } })
+        .catch(() => null);
+      const prevOp =
+        existingSettings?.operational && typeof existingSettings.operational === 'object'
+          ? (existingSettings.operational as Record<string, any>)
+          : {};
+      const nextOp: Record<string, any> = { ...prevOp };
+      if (data.alertThresholdPercent !== undefined) {
+        const t = Number(data.alertThresholdPercent);
+        if (Number.isFinite(t) && t >= 1 && t <= 100) nextOp.alertThresholdPercent = t;
+      }
+      if (data.criticalThresholdPercent !== undefined) {
+        const c = Number(data.criticalThresholdPercent);
+        if (Number.isFinite(c) && c >= 1 && c <= 200) nextOp.criticalThresholdPercent = c;
+      }
+      await prisma.platformSettings
+        .upsert({
+          where: { id: 'global' },
+          update: { operational: nextOp },
+          create: { id: 'global', operational: nextOp },
+        })
+        .catch(() => {});
+    }
+
     return await prisma.operationBudget.upsert({
       where: { id: 'global' },
       update,
@@ -2307,9 +2402,10 @@ export const adminExtendedService = {
     return await prisma.staffMember.findMany({ orderBy: { createdAt: 'desc' } });
   },
 
-  createStaffMember: async (data: { name: string; email: string; role?: string; permissions?: any }) => {
+  createStaffMember: async (data: { name: string; email: string; phone?: string; role?: string; permissions?: any }) => {
     const name = String(data.name || '').trim();
     const email = String(data.email || '').trim().toLowerCase();
+    const cleanPhone = typeof data.phone === 'string' && data.phone.trim() ? data.phone.trim() : undefined;
     if (!name || !email) {
       throw new AppError(status.BAD_REQUEST, 'স্টাফের নাম ও ইমেইল প্রদান করুন।');
     }
@@ -2320,8 +2416,18 @@ export const adminExtendedService = {
       update: { name, role, permissions: data.permissions || [] },
       create: { name, email, role, permissions: data.permissions || [] },
     });
-    await recordAdminAudit('UPSERT_STAFF_MEMBER', 'StaffMember', member.id, { email, role });
-    return member;
+    await recordAdminAudit('UPSERT_STAFF_MEMBER', 'StaffMember', member.id, {
+      email,
+      role,
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+    });
+    return cleanPhone
+      ? {
+          ...member,
+          phone: cleanPhone,
+          info: 'ফোন নম্বরটি অডিট লগে সংরক্ষিত হয়েছে (StaffMember টেবিলে আলাদা phone কলাম নেই)।',
+        }
+      : member;
   },
 
   deleteStaffMember: async (id: string) => {
