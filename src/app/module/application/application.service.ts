@@ -89,11 +89,9 @@ export const applicationService = {
       ? Math.max(0, Number(selectedPos?.govtFee ?? 0))
       : Math.max(0, Number(selectedPos?.govtFee ?? job.officialFee ?? 0));
     const rawServiceFee = Number(
-      selectedPos?.serviceCharge ?? selectedPos?.serviceFee ?? (job as any).serviceCharge ?? job.serviceFee ?? 50
+      selectedPos?.serviceCharge ?? selectedPos?.serviceFee ?? (job as any).serviceCharge ?? job.serviceFee ?? 0
     );
-    const originalServiceFee = isPrivateJob && payload.submissionChannel === 'assisted'
-      ? Math.max(30, Math.min(50, Number.isFinite(rawServiceFee) && rawServiceFee > 0 ? rawServiceFee : 50))
-      : Math.max(0, rawServiceFee);
+    const originalServiceFee = Number.isFinite(rawServiceFee) ? Math.max(0, rawServiceFee) : 0;
 
     const trackingNumber = `CS-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
     const applicationId = `APP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
