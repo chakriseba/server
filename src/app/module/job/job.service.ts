@@ -59,9 +59,31 @@ export const formatJobItem = (j: any) => {
   const catSlug = j.category?.slug || 'govt';
   const catLabel = j.category?.titleBn || 'সরকারি চাকরি';
 
-  const diffMs = j.deadline ? (new Date(j.deadline).getTime() - Date.now()) : 0;
-  const daysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
-  const deadlineStr = j.deadline ? new Date(j.deadline).toISOString().split('T')[0] : '২০২৬-১২-৩১';
+  const { todayStr } = getBdTodayBounds();
+  const parsedDeadline = j.deadline ? new Date(j.deadline) : null;
+  const hasValidDeadline = Boolean(parsedDeadline && !isNaN(parsedDeadline.getTime()));
+  const deadlineBdStr = hasValidDeadline ? toBdDateString(parsedDeadline!) : '';
+  const statusUpper = String(j.status || '').toUpperCase();
+  const isExpired =
+    statusUpper === 'EXPIRED' ||
+    statusUpper === 'CLOSED' ||
+    (hasValidDeadline && deadlineBdStr < todayStr);
+  const diffBdDays = hasValidDeadline
+    ? Math.round(
+        (Date.parse(`${deadlineBdStr}T00:00:00.000+06:00`) -
+          Date.parse(`${todayStr}T00:00:00.000+06:00`)) /
+          (1000 * 60 * 60 * 24),
+      )
+    : 0;
+  // Convention: 0 ONLY for closing today, -1 (or negative) for expired, positive for future
+  const daysRemaining = isExpired
+    ? hasValidDeadline && diffBdDays < 0
+      ? diffBdDays
+      : -1
+    : hasValidDeadline
+    ? Math.max(0, diffBdDays)
+    : 0;
+  const deadlineStr = hasValidDeadline ? deadlineBdStr : '২০২৬-১২-৩১';
   const instrObj =
     j.instructions && typeof j.instructions === 'object' && !Array.isArray(j.instructions)
       ? j.instructions
@@ -86,6 +108,7 @@ export const formatJobItem = (j: any) => {
     category: catSlug,
     categoryLabel: catLabel,
     daysRemaining,
+    isExpired,
     deadline: deadlineStr,
     deadlineFormatted: deadlineStr,
     minAge: j.minAge ?? eligObj.minAge ?? 18,
@@ -632,20 +655,24 @@ export const jobService = {
     };
   },
 
-  getDailyJobs: async (dateStr?: string) => {
-    let targetDate = new Date();
+  getDailyJobs: async (dateStr?: string, filters: IJobQueryFilters = {}) => {
+    const { todayStr } = getBdTodayBounds();
+    let targetDateStr = todayStr;
     if (dateStr) {
-      const parsed = new Date(dateStr);
-      if (!isNaN(parsed.getTime())) {
-        targetDate = parsed;
+      const trimmed = String(dateStr).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        targetDateStr = trimmed;
+      } else {
+        const parsed = new Date(trimmed);
+        if (!isNaN(parsed.getTime())) {
+          targetDateStr = toBdDateString(parsed);
+        }
       }
     }
 
-    const startOfDay = new Date(targetDate);
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const endOfDay = new Date(targetDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    const startOfDay = new Date(`${targetDateStr}T00:00:00.000+06:00`);
+    const endOfDay = new Date(`${targetDateStr}T23:59:59.999+06:00`);
+    const { page, limit, skip } = parsePaginationStrict(filters.page, filters.limit);
 
     const jobs = await prisma.jobCircular.findMany({
       where: {
@@ -660,26 +687,53 @@ export const jobService = {
       orderBy: { createdAt: 'desc' },
     });
 
-    const resultJobs = jobs.length > 0 || dateStr
+    const baseList = jobs.length > 0 || dateStr
       ? jobs
       : await prisma.jobCircular.findMany({
           where: { status: JobStatus.PUBLISHED, deletedAt: null },
           include: { category: true },
-          take: 10,
+          take: 100,
           orderBy: { createdAt: 'desc' },
         });
 
+    const hasFilters = Boolean(
+      filters.q ||
+      filters.search ||
+      filters.searchTerm ||
+      filters.category ||
+      filters.categoryId ||
+      filters.district ||
+      filters.education ||
+      filters.statusFilter,
+    );
+    const matched = hasFilters ? applyJobFilters(baseList, filters) : baseList;
+    const total = matched.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const paged = matched.slice(skip, skip + limit);
+
     return {
-      date: startOfDay.toISOString().split('T')[0],
-      jobs: resultJobs.map(formatJobItem),
+      date: targetDateStr,
+      jobs: paged.map(formatJobItem),
+      total,
+      totalPages,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
     };
   },
 
-  getFeedJobs: async (feedType: string, limit = 20) => {
-    const take = Math.max(1, Math.min(100, Number(limit) || 20));
-    const now = new Date();
+  getFeedJobs: async (feedType: string, limitOrQuery: number | IJobQueryFilters = 20) => {
+    const query: IJobQueryFilters =
+      typeof limitOrQuery === 'object' && limitOrQuery !== null
+        ? limitOrQuery
+        : { limit: limitOrQuery };
+    const { page, limit, skip } = parsePaginationStrict(query.page, query.limit ?? 20);
+    const { todayStr, start: bdStart, end: bdEnd } = getBdTodayBounds();
 
-    let where: Prisma.JobCircularWhereInput = {
+    const where: Prisma.JobCircularWhereInput = {
       status: JobStatus.PUBLISHED,
       deletedAt: null,
     };
@@ -687,22 +741,18 @@ export const jobService = {
 
     switch (feedType) {
       case 'closing-soon': {
-        const threeDaysLater = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
-        where.deadline = { gte: now, lte: threeDaysLater };
+        const threeDaysLater = new Date(bdEnd.getTime() + 3 * 24 * 60 * 60 * 1000);
+        where.deadline = { gte: bdStart, lte: threeDaysLater };
         orderBy = { deadline: 'asc' };
         break;
       }
       case 'deadline-today': {
-        const endOfToday = new Date(now);
-        endOfToday.setHours(23, 59, 59, 999);
-        where.deadline = { gte: now, lte: endOfToday };
+        where.deadline = { gte: bdStart, lte: bdEnd };
         orderBy = { deadline: 'asc' };
         break;
       }
       case 'todays-jobs': {
-        const startOfToday = new Date(now);
-        startOfToday.setHours(0, 0, 0, 0);
-        where.createdAt = { gte: startOfToday };
+        where.createdAt = { gte: bdStart, lte: bdEnd };
         orderBy = { createdAt: 'desc' };
         break;
       }
@@ -723,52 +773,104 @@ export const jobService = {
         orderBy = { createdAt: 'desc' };
     }
 
-    const jobs = await prisma.jobCircular.findMany({
+    const allMatched = await prisma.jobCircular.findMany({
       where,
-      take,
       include: { category: true },
       orderBy,
     });
 
-    return { jobs: jobs.map(formatJobItem) };
+    const hasFilters = Boolean(
+      query.q ||
+      query.search ||
+      query.searchTerm ||
+      query.category ||
+      query.categoryId ||
+      query.district ||
+      query.education ||
+      query.statusFilter ||
+      query.jobType ||
+      query.organization,
+    );
+    const filtered = hasFilters ? applyJobFilters(allMatched, query) : allMatched;
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const paged = filtered.slice(skip, skip + limit);
+
+    return {
+      date: todayStr,
+      jobs: paged.map(formatJobItem),
+      total,
+      totalPages,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    };
   },
 
   getDeadlineStatus: async (jobId: string) => {
     const job = await prisma.jobCircular.findFirst({
       where: { OR: [{ id: jobId }, { slug: jobId }], deletedAt: null },
-      select: { id: true, title: true, deadline: true },
+      select: { id: true, title: true, deadline: true, status: true },
     });
 
     if (!job) {
       throw new AppError(status.NOT_FOUND, 'চাকরির সার্কুলার পাওয়া যায়নি।');
     }
 
-    const now = new Date();
+    const { now, todayStr, end: bdEnd } = getBdTodayBounds();
     const deadline = new Date(job.deadline);
-    const diffMs = deadline.getTime() - now.getTime();
-    const isExpired = diffMs <= 0;
-    const daysRemaining = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
-    const hoursRemaining = Math.max(0, Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)));
-    const minutesRemaining = Math.max(0, Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60)));
+    const hasValidDeadline = !isNaN(deadline.getTime());
+    const deadlineBdStr = hasValidDeadline ? toBdDateString(deadline) : todayStr;
+    const statusUpper = String(job.status || '').toUpperCase();
+    const diffBdDays = hasValidDeadline
+      ? Math.round(
+          (Date.parse(`${deadlineBdStr}T00:00:00.000+06:00`) -
+            Date.parse(`${todayStr}T00:00:00.000+06:00`)) /
+            (1000 * 60 * 60 * 24),
+        )
+      : 0;
+    const isExpired =
+      statusUpper === 'EXPIRED' || (hasValidDeadline && deadlineBdStr < todayStr);
+    const isClosingToday = !isExpired && hasValidDeadline && deadlineBdStr === todayStr;
 
-    const evalStatus = isExpired ? 'EXPIRED' : daysRemaining === 0 ? 'CLOSING_TODAY' : daysRemaining <= 3 ? 'CLOSING_SOON' : 'ACTIVE';
+    const endOfDeadlineMs = hasValidDeadline
+      ? Math.max(deadline.getTime(), Date.parse(`${deadlineBdStr}T23:59:59.999+06:00`))
+      : bdEnd.getTime();
+    const diffMs = Math.max(0, endOfDeadlineMs - now.getTime());
+    const daysRemaining = isExpired ? Math.min(-1, diffBdDays) : isClosingToday ? 0 : Math.max(1, diffBdDays);
+    const hoursRemaining = isExpired ? 0 : Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const minutesRemaining = isExpired ? 0 : Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+
+    const evalStatus = isExpired
+      ? 'EXPIRED'
+      : isClosingToday
+      ? 'CLOSING_TODAY'
+      : daysRemaining <= 3
+      ? 'CLOSING_SOON'
+      : 'ACTIVE';
     const labelBn = isExpired
       ? 'সময়সীমা শেষ'
-      : daysRemaining === 0
+      : isClosingToday
       ? 'আজই শেষ দিন'
       : daysRemaining <= 3
       ? `মাত্র ${daysRemaining} দিন বাকি`
       : `${daysRemaining} দিন বাকি`;
-    const badgeColor = isExpired ? 'red' : daysRemaining <= 3 ? 'amber' : 'emerald';
+    const badgeColor = isExpired ? 'red' : isClosingToday || daysRemaining <= 3 ? 'amber' : 'emerald';
 
     return {
       jobId: job.id,
       deadline: job.deadline,
+      deadlineDate: deadlineBdStr,
+      status: evalStatus === 'CLOSING_TODAY' || evalStatus === 'CLOSING_SOON' ? 'ACTIVE' : evalStatus,
       isExpired,
       daysRemaining,
       hoursRemaining,
       minutesRemaining,
-      urgency: isExpired ? 'expired' : daysRemaining === 0 ? 'today' : daysRemaining <= 3 ? 'urgent' : 'normal',
+      urgency: isExpired ? 'expired' : isClosingToday ? 'today' : daysRemaining <= 3 ? 'urgent' : 'normal',
+      badgeColor,
       evaluation: {
         daysRemaining,
         hoursRemaining,
@@ -776,6 +878,7 @@ export const jobService = {
         status: evalStatus,
         labelBn,
         badgeColor,
+        isClosed: isExpired,
         hasExactTime: true,
       },
     };
