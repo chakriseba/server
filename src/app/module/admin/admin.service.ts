@@ -882,16 +882,24 @@ export const adminService = {
         }
       }
 
+      const hasOwn = (key: string) => Boolean(data && Object.prototype.hasOwnProperty.call(data, key));
+      const resolveClearable = (key: string, current: string | null): string | null => {
+        if (!hasOwn(key) || (data as any)?.[key] === undefined) return current;
+        const val = (data as any)[key];
+        if (val === null || String(val).trim() === '') return null;
+        return String(val).trim();
+      };
+
       const row = await tx.applicationRequest.update({
         where: { id: applicationId },
         data: {
           status: prismaStatus,
           teletalkUserId: resolvedTeletalkId,
           teleTalkPassword: data?.teleTalkPassword || application.teleTalkPassword,
-          corporateTrackingId: data?.corporateTrackingId || application.corporateTrackingId,
+          corporateTrackingId: resolveClearable('corporateTrackingId', application.corporateTrackingId),
           rollNumber: data?.rollNumber || application.rollNumber,
-          applicantCopyPdfUrl: data?.applicantCopyPdfUrl || application.applicantCopyPdfUrl,
-          admitCardUrl: data?.admitCardUrl || application.admitCardUrl,
+          applicantCopyPdfUrl: resolveClearable('applicantCopyPdfUrl', application.applicantCopyPdfUrl),
+          admitCardUrl: resolveClearable('admitCardUrl', application.admitCardUrl),
           operatorNotes: data?.notes || application.operatorNotes,
           statusHistory: existingHistory,
         },
@@ -2861,13 +2869,60 @@ export const adminService = {
         const jobId = jobData.id || `job-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
         const slug = `${(jobData.titleBn || jobData.title || 'job').toLowerCase().replace(/[^a-z0-9\u0980-\u09FF]+/g, '-')}-${Date.now().toString().slice(-4)}`;
 
+        const parseFlexibleDeadline = (raw?: any): Date => {
+          const fallback = () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+          if (!raw) return fallback();
+          if (raw instanceof Date && !isNaN(raw.getTime())) return raw;
+          const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+          let norm = String(raw).trim();
+          bnDigits.forEach((d, idx) => { norm = norm.split(d).join(String(idx)); });
+          if (!norm) return fallback();
+          const dmyMatch = norm.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:\s|$)/);
+          if (dmyMatch) {
+            const day = Number(dmyMatch[1]);
+            const month = Number(dmyMatch[2]);
+            const year = Number(dmyMatch[3]);
+            const dt = new Date(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T23:59:59.000+06:00`);
+            if (!isNaN(dt.getTime()) && dt.getUTCFullYear() === year && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+              return dt;
+            }
+          }
+          const monthMap: Record<string, string> = {
+            'জানুয়ারি': '01', 'জানুয়ারি': '01',
+            'ফেব্রুয়ারি': '02', 'ফেব্রুয়ারি': '02',
+            'মার্চ': '03',
+            'এপ্রিল': '04',
+            'মে': '05',
+            'জুন': '06',
+            'জুলাই': '07',
+            'আগস্ট': '08',
+            'সেপ্টেম্বর': '09',
+            'অক্টোবর': '10',
+            'নভেম্বর': '11',
+            'ডিসেম্বর': '12',
+          };
+          for (const [bnMonth, numMonth] of Object.entries(monthMap)) {
+            if (norm.includes(bnMonth)) {
+              const m = norm.match(/(\d{1,2})\s*[^\d\s]+\s*(\d{4})/);
+              if (m) {
+                const parsedBn = new Date(`${m[2]}-${numMonth}-${m[1].padStart(2, '0')}T23:59:59.000+06:00`);
+                if (!isNaN(parsedBn.getTime())) return parsedBn;
+              }
+            }
+          }
+          const direct = new Date(norm);
+          if (!isNaN(direct.getTime())) return direct;
+          return fallback();
+        };
+        const safeDeadline = parseFlexibleDeadline(jobData.deadline);
+
         const createdJob = await prisma.jobCircular.upsert({
           where: { id: jobId },
           update: {
             title: jobData.title,
             titleBn: jobData.titleBn || jobData.title,
             organization: jobData.organization,
-            deadline: new Date(jobData.deadline || Date.now() + 30 * 24 * 60 * 60 * 1000),
+            deadline: safeDeadline,
             totalPositions: Number(jobData.totalPositions || 1),
             officialFee: String(jobData.officialFee || '200'),
             serviceFee: String(jobData.serviceFee || '50'),
@@ -2884,7 +2939,7 @@ export const adminService = {
             title: jobData.title,
             titleBn: jobData.titleBn || jobData.title,
             organization: jobData.organization,
-            deadline: new Date(jobData.deadline || Date.now() + 30 * 24 * 60 * 60 * 1000),
+            deadline: safeDeadline,
             totalPositions: Number(jobData.totalPositions || 1),
             officialFee: String(jobData.officialFee || '200'),
             serviceFee: String(jobData.serviceFee || '50'),
