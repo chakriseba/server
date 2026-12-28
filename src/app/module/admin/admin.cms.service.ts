@@ -42,6 +42,13 @@ export const createAdminCmsService = (recordAdminAudit: AuditRecorder) => ({
       parsedExpiresAt = d;
     }
 
+    const cleanTitle = typeof data.title === 'string' ? data.title.trim() : '';
+    const cleanDescription = typeof data.description === 'string' ? data.description.trim() : '';
+    const combinedDescription =
+      cleanTitle && cleanDescription && !cleanDescription.toLowerCase().includes(cleanTitle.toLowerCase())
+        ? `${cleanTitle} — ${cleanDescription}`
+        : cleanDescription || cleanTitle || null;
+
     return await prisma.coupon.create({
       data: {
         code: String(data.code || '').trim().toUpperCase(),
@@ -50,7 +57,7 @@ export const createAdminCmsService = (recordAdminAudit: AuditRecorder) => ({
         minSpend: minSpendVal !== undefined && minSpendVal !== '' && minSpendVal !== null ? Number(minSpendVal) : null,
         maxDiscount: maxDiscountVal !== undefined && maxDiscountVal !== '' && maxDiscountVal !== null ? Number(maxDiscountVal) : null,
         usageLimit: usageLimitVal !== undefined && usageLimitVal !== '' && usageLimitVal !== null ? Number(usageLimitVal) : null,
-        description: data.description || data.title || null,
+        description: combinedDescription,
         stackable: stackableVal !== undefined ? Boolean(stackableVal) : true,
         status: statusVal as any,
         expiresAt: parsedExpiresAt,
@@ -79,10 +86,14 @@ export const createAdminCmsService = (recordAdminAudit: AuditRecorder) => ({
       if (isNaN(d.getTime())) throw new AppError(status.BAD_REQUEST, 'শেষ তারিখ সঠিক নয়।');
       parsedEndsAt = d;
     }
+    const cleanRaffleTitle = String(data.title || 'নতুন র‍্যাফেল ক্যাম্পেইন').trim();
+    const cleanRaffleDesc = typeof data.description === 'string' && data.description.trim()
+      ? data.description.trim()
+      : null;
     return await prisma.raffleCampaign.create({
       data: {
-        title: String(data.title || 'নতুন র‍্যাফেল ক্যাম্পেইন').trim(),
-        description: data.description || null,
+        title: cleanRaffleTitle,
+        description: cleanRaffleDesc,
         prizeDescription: data.prizeDescription || null,
         rewardAmount: Number(data.rewardAmount ?? data.prizeAmount ?? data.amount ?? data.bonusValue ?? 0),
         status: String(data.status || 'active').toLowerCase(),
