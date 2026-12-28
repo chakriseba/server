@@ -1273,9 +1273,17 @@ export const adminService = {
       'title', 'titleBn', 'organization', 'organizationSlug', 'categoryId',
       'totalPositions', 'officialFee', 'serviceFee', 'sourceUrl', 'officialPdfUrl',
       'bannerUrl', 'positions', 'eligibility', 'status', 'isFeatured',
+      'seoTitle', 'seoDescription', 'seoKeywords', 'feeRange',
     ];
     for (const k of allowedJobFields) {
       if (data[k] !== undefined) updatePayload[k] = data[k];
+    }
+    if (
+      data.title !== undefined &&
+      data.titleBn === undefined &&
+      (!existing.titleBn || existing.titleBn === existing.title)
+    ) {
+      updatePayload.titleBn = data.title;
     }
 
     if (data.organization !== undefined || data.organizationSlug !== undefined) {
@@ -1347,6 +1355,19 @@ export const adminService = {
       if (updatePayload.serviceFee === undefined && hasValidNum(p0.serviceCharge ?? p0.serviceFee)) {
         updatePayload.serviceFee = Number(p0.serviceCharge ?? p0.serviceFee);
       }
+      // Auto-sync feeRange when not explicitly passed
+      if (data.feeRange === undefined) {
+        const posFees = data.positions
+          .map((p: any) => Number(p?.govtFee))
+          .filter((n: number) => Number.isFinite(n) && n >= 0);
+        if (posFees.length > 0) {
+          const minG = Math.min(...posFees);
+          const maxG = Math.max(...posFees);
+          updatePayload.feeRange = minG === maxG ? `৳${minG}` : `৳${minG} - ৳${maxG}`;
+        }
+      }
+    } else if (data.feeRange === undefined && updatePayload.officialFee !== undefined) {
+      updatePayload.feeRange = `৳${updatePayload.officialFee}`;
     }
 
     // Sync grade, education, salary, age, districts, govtFee, and serviceCharge into eligibility and positions[0]

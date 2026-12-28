@@ -246,6 +246,16 @@ export const applicationService = {
         ? ApplicationStatus.PROCESSING
         : ApplicationStatus.PENDING;
 
+      const resolvedTransactionId = isWalletPayment
+        ? `WALLET-${trackingNumber}`
+        : payload.trxId && String(payload.trxId).trim().toUpperCase() !== 'WALLET-AUTO-DEBIT'
+          ? String(payload.trxId).trim()
+          : payload.transactionId && String(payload.transactionId).trim().toUpperCase() !== 'WALLET-AUTO-DEBIT'
+            ? String(payload.transactionId).trim()
+            : walletDeducted > 0 && mobileDue === 0
+              ? `WALLET-${trackingNumber}`
+              : null;
+
       // 2. Create Application (or re-apply in-place if previous status was REJECTED)
       const application = existing
         ? await tx.applicationRequest.update({
@@ -260,7 +270,7 @@ export const applicationService = {
               totalPaid: totalAmount,
               splitWalletAmount: walletDeducted > 0 ? walletDeducted : null,
               paymentMethod: payload.paymentMethod || 'bKash',
-              transactionId: payload.trxId || payload.transactionId || null,
+              transactionId: resolvedTransactionId,
               paymentScreenshotUrl: payload.paymentScreenshotUrl || null,
               submissionChannel: payload.submissionChannel || 'teletalk',
               ...(cleanIdempotencyKey ? { corporateTrackingId: cleanIdempotencyKey } : {}),
@@ -286,7 +296,7 @@ export const applicationService = {
               totalPaid: totalAmount,
               splitWalletAmount: walletDeducted > 0 ? walletDeducted : null,
               paymentMethod: payload.paymentMethod || 'bKash',
-              transactionId: payload.trxId || payload.transactionId || null,
+              transactionId: resolvedTransactionId,
               paymentScreenshotUrl: payload.paymentScreenshotUrl || null,
               submissionChannel: payload.submissionChannel || 'teletalk',
               ...(cleanIdempotencyKey ? { corporateTrackingId: cleanIdempotencyKey } : {}),
@@ -320,7 +330,7 @@ export const applicationService = {
             type: TransactionType.APPLICATION_FEE,
             method: payload.paymentMethod || 'bKash',
             status: TransactionStatus.PENDING,
-            trxId: payload.trxId || payload.transactionId || `MB-${trackingNumber}`,
+            trxId: resolvedTransactionId || `MB-${trackingNumber}`,
             description: `${postName} পদে আবেদন ফি (${payload.paymentMethod || 'মোবাইল ব্যাংকিং'}) (ট্র্যাকিং: ${trackingNumber})`,
             referenceId: applicationId,
           },
@@ -528,8 +538,15 @@ export const applicationService = {
 
   updateApplication: async (user: any, applicationId: string, payload: any) => {
     const isStaff = user?.role === 'ADMIN' || user?.role === 'OPERATOR';
+    const lookupOr = [
+      { id: applicationId },
+      { trackingNumber: applicationId },
+      { transactionId: applicationId },
+    ];
     const existing = await prisma.applicationRequest.findFirst({
-      where: isStaff ? { id: applicationId } : { id: applicationId, candidateId: user?.candidateId || user?.id },
+      where: isStaff
+        ? { OR: lookupOr }
+        : { candidateId: user?.candidateId || user?.id, OR: lookupOr },
     });
 
     if (!existing) {

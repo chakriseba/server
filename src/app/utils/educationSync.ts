@@ -47,11 +47,22 @@ export async function syncCandidateEducations(
     const passingYear = parseInt(rawYear, 10) || 2020;
 
     let parsedGpa: number | null = null;
-    if (typeof item.gpaCgpa === 'number') {
+    const rawResultStr =
+      typeof item.result === 'string'
+        ? item.result
+            .replace(/[০-৯]/g, (d: string) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+            .trim()
+        : '';
+    const resultNumMatch = rawResultStr ? rawResultStr.match(/[0-9]+(?:\.[0-9]+)?/) : null;
+    if (resultNumMatch) {
+      parsedGpa = parseFloat(resultNumMatch[0]);
+    } else if (typeof item.gpaCgpa === 'number' && Number.isFinite(item.gpaCgpa)) {
       parsedGpa = item.gpaCgpa;
-    } else if (typeof item.result === 'string') {
-      const numMatch = item.result.match(/[0-9]+(?:\.[0-9]+)?/);
-      if (numMatch) parsedGpa = parseFloat(numMatch[0]);
+    } else if (typeof item.gpaCgpa === 'string' && item.gpaCgpa.trim()) {
+      const m = item.gpaCgpa
+        .replace(/[০-৯]/g, (d: string) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+        .match(/[0-9]+(?:\.[0-9]+)?/);
+      if (m) parsedGpa = parseFloat(m[0]);
     }
 
     const cleanBoard = typeof item.board === 'string' && item.board.trim() ? item.board.trim() : null;

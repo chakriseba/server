@@ -129,7 +129,10 @@ export const checkAuth = (...requiredRoles: UserRole[]) => {
           CookieUtils.getCookie(req, 'cs_access_token');
       } else {
         accessToken = CookieUtils.getCandidateAccessToken(req);
-        if (!accessToken && isUploadOrDownloadRoute(req)) {
+        if (
+          !accessToken &&
+          (isUploadOrDownloadRoute(req) || /^\/api(?:\/v1)?\/applications\/[^/]+/i.test(req.originalUrl || ''))
+        ) {
           accessToken = CookieUtils.getCookie(req, 'cs_admin_access_token');
         }
       }
