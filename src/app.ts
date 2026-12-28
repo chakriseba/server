@@ -12,7 +12,7 @@ import { checkAuth } from './app/middleware/checkAuth';
 import { catchAsync } from './app/shared/catchAsync';
 import { prisma } from './app/lib/prisma';
 import { UserRole } from './generated/prisma';
-import { getSignedR2DownloadUrl, getR2PublicUrl } from './app/utils/r2Storage';
+import { getSignedR2DownloadUrl, getR2ObjectBuffer, getR2PublicUrl } from './app/utils/r2Storage';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,6 +64,25 @@ app.use((req: Request, _res: Response, next) => {
 // Protected private uploads (candidate documents & applicant copies)
 const uploadsDir = path.resolve(env.CHAKRI_UPLOAD_DIR);
 
+const inferMimeFromFilename = (filename: string): string => {
+  const ext = path.extname(filename).toLowerCase();
+  switch (ext) {
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.png':
+      return 'image/png';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.pdf':
+      return 'application/pdf';
+    default:
+      return 'application/octet-stream';
+  }
+};
+
 const serveProtectedCandidateDoc = catchAsync(async (req: Request, res: Response) => {
   const safeFile = path.basename(req.params.filename || '');
   if (!safeFile) return res.status(400).json({ success: false, message: 'Invalid file' });
@@ -83,9 +102,14 @@ const serveProtectedCandidateDoc = catchAsync(async (req: Request, res: Response
       if (err && !res.headersSent) res.status(404).json({ success: false, message: 'ফাইল পাওয়া যায়নি।' });
     });
   }
-  const signedUrl = await getSignedR2DownloadUrl(`candidate-documents/${safeFile}`, 300);
-  if (signedUrl) {
-    return res.redirect(302, signedUrl);
+  // Stream R2 private objects from the same origin so fetchWithAuth / Canvas / downloads
+  // never fail on cross-origin R2 302 redirect CORS restrictions.
+  const buffer = await getR2ObjectBuffer(`candidate-documents/${safeFile}`);
+  if (buffer) {
+    res.setHeader('Content-Type', inferMimeFromFilename(safeFile));
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.status(200).send(buffer);
   }
   return res.status(404).json({ success: false, message: 'ফাইল পাওয়া যায়নি।' });
 });
