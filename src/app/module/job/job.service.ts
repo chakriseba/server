@@ -727,9 +727,9 @@ export const jobService = {
 
   getFeedJobs: async (feedType: string, limitOrQuery: number | IJobQueryFilters = 20) => {
     const query: IJobQueryFilters =
-      typeof limitOrQuery === 'object' && limitOrQuery !== null
-        ? limitOrQuery
-        : { limit: limitOrQuery };
+      typeof limitOrQuery === 'number'
+        ? { limit: limitOrQuery }
+        : (limitOrQuery ?? { limit: 20 });
     const { page, limit, skip } = parsePaginationStrict(query.page, query.limit ?? 20);
     const { todayStr, start: bdStart, end: bdEnd } = getBdTodayBounds();
 
