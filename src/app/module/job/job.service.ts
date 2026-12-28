@@ -90,7 +90,27 @@ export const formatJobItem = (j: any) => {
     deadlineFormatted: deadlineStr,
     minAge: j.minAge ?? eligObj.minAge ?? 18,
     maxAge: j.maxAge ?? eligObj.maxAge ?? 32,
-    ageCutOffDate: j.ageCutOffDate ?? eligObj.ageCutOffDate ?? '',
+    ageCutOffDate: (() => {
+      const raw = String(j.ageCutOffDate ?? eligObj.ageCutOffDate ?? '').trim();
+      if (!raw) return '';
+      const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+      const norm = raw.replace(/[০-৯]/g, (d) => String(bnDigits.indexOf(d)));
+      const iso = norm.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+      if (iso) {
+        return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+      }
+      const dmy = norm.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+      if (dmy) {
+        const day = Number(dmy[1]);
+        const month = Number(dmy[2]);
+        const year = Number(dmy[3]);
+        const dt = new Date(year, month - 1, day);
+        if (dt.getFullYear() === year && dt.getMonth() === month - 1 && dt.getDate() === day) {
+          return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        }
+      }
+      return raw;
+    })(),
     districts: j.districts ?? eligObj.districts ?? 'সকল জেলা',
     circularPdfUrl: j.officialPdfUrl || (j.sourceUrl && /\.pdf(\?|$)/i.test(j.sourceUrl) ? j.sourceUrl : ''),
     circularImage: j.circularImage || j.bannerUrl || instrObj.circularImage || (/\.(png|jpe?g|webp)(\?|$)/i.test(String(j.officialPdfUrl || '')) ? j.officialPdfUrl : ''),
