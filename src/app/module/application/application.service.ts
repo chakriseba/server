@@ -544,12 +544,39 @@ export const applicationService = {
         throw new AppError(status.FORBIDDEN, 'প্রসেসিং শুরু হওয়া আবেদন পরিবর্তন করার অনুমতি নেই।');
       }
       const allowedCandidateTrx = (payload.trxId || payload.transactionId || '').trim();
+      const senderPhone = typeof payload.senderPhone === 'string' ? payload.senderPhone.trim().slice(0, 30) : '';
+      const baseNote = payload.notes ? String(payload.notes).trim() : '';
+      const noteParts: string[] = [];
+      if (baseNote) noteParts.push(baseNote);
+      else if (existing.operatorNotes) noteParts.push(String(existing.operatorNotes));
+      if (senderPhone && !noteParts.join(' ').includes(senderPhone)) {
+        noteParts.push(`[প্রেরক নম্বর: ${senderPhone}]`);
+      }
+      const nextOperatorNotes = noteParts.length > 0 ? noteParts.join(' ').slice(0, 500) : undefined;
+      const candidateHistory = Array.isArray(existing.statusHistory) ? [...(existing.statusHistory as any[])] : [];
+      if (allowedCandidateTrx || senderPhone) {
+        candidateHistory.push({
+          status: existing.status === ApplicationStatus.REJECTED ? ApplicationStatus.PENDING : existing.status,
+          timestamp: new Date().toISOString(),
+          note:
+            [
+              allowedCandidateTrx ? `TrxID: ${allowedCandidateTrx}` : '',
+              senderPhone ? `প্রেরক নম্বর: ${senderPhone}` : '',
+              baseNote,
+            ]
+              .filter(Boolean)
+              .join(' | ') || 'পেমেন্ট তথ্য হালনাগাদ করা হয়েছে।',
+          ...(senderPhone ? { senderPhone } : {}),
+          ...(allowedCandidateTrx ? { trxId: allowedCandidateTrx } : {}),
+        });
+      }
       const updated = await prisma.applicationRequest.update({
         where: { id: existing.id },
         data: {
           ...(allowedCandidateTrx ? { transactionId: allowedCandidateTrx } : {}),
           ...(payload.paymentScreenshotUrl ? { paymentScreenshotUrl: String(payload.paymentScreenshotUrl) } : {}),
-          ...(payload.notes ? { operatorNotes: String(payload.notes).slice(0, 500) } : {}),
+          ...(nextOperatorNotes !== undefined ? { operatorNotes: nextOperatorNotes } : {}),
+          ...(allowedCandidateTrx || senderPhone ? { statusHistory: candidateHistory } : {}),
           ...(existing.status === ApplicationStatus.REJECTED ? { status: ApplicationStatus.PENDING } : {}),
         },
       });
@@ -571,25 +598,47 @@ export const applicationService = {
       else if (s === 'PENDING' || s === 'PENDING_PAYMENT') nextStatus = ApplicationStatus.PENDING;
     }
 
-    const existingHistory = (existing.statusHistory as any[]) || [];
-    if (nextStatus && nextStatus !== existing.status) {
+    const existingHistory = Array.isArray(existing.statusHistory) ? [...(existing.statusHistory as any[])] : [];
+    const extraAuditParts: string[] = [];
+    if (typeof payload.sentProofUrl === 'string' && payload.sentProofUrl.trim()) {
+      extraAuditParts.push(`প্রেরিত প্রমাণক: ${payload.sentProofUrl.trim()}`);
+    }
+    if (typeof payload.bccEmail === 'string' && payload.bccEmail.trim()) {
+      extraAuditParts.push(`BCC ইমেইল: ${payload.bccEmail.trim()}`);
+    }
+    if ((nextStatus && nextStatus !== existing.status) || extraAuditParts.length > 0) {
       existingHistory.push({
-        status: nextStatus,
+        status: nextStatus || existing.status,
         timestamp: new Date().toISOString(),
-        note: payload.notes || payload.operatorNotes || `স্ট্যাটাস পরিবর্তন: ${nextStatus}`,
+        note: [payload.notes || payload.operatorNotes || (nextStatus ? `স্ট্যাটাস পরিবর্তন: ${nextStatus}` : ''), ...extraAuditParts]
+          .filter(Boolean)
+          .join(' | '),
+        ...(typeof payload.sentProofUrl === 'string' && payload.sentProofUrl.trim()
+          ? { sentProofUrl: payload.sentProofUrl.trim() }
+          : {}),
+        ...(typeof payload.bccEmail === 'string' && payload.bccEmail.trim()
+          ? { bccEmail: payload.bccEmail.trim() }
+          : {}),
       });
     }
+
+    const hasOwn = (key: string) => Object.prototype.hasOwnProperty.call(payload, key);
+    const resolveClearable = (key: string, current: string | null): string | null => {
+      if (!hasOwn(key) || payload[key] === undefined) return current;
+      if (payload[key] === null || String(payload[key]).trim() === '') return null;
+      return String(payload[key]).trim();
+    };
 
     const updated = await prisma.applicationRequest.update({
       where: { id: existing.id },
       data: {
         ...(nextStatus ? { status: nextStatus } : {}),
-        applicantCopyPdfUrl: payload.sentProofUrl || payload.applicantCopyPdfUrl || existing.applicantCopyPdfUrl,
-        admitCardUrl: payload.admitCardUrl || existing.admitCardUrl,
+        applicantCopyPdfUrl: resolveClearable('applicantCopyPdfUrl', existing.applicantCopyPdfUrl),
+        admitCardUrl: resolveClearable('admitCardUrl', existing.admitCardUrl),
         operatorNotes: payload.notes || payload.operatorNotes || existing.operatorNotes,
         teletalkUserId: payload.teletalkUserId || payload.teleTalkTrackingId || existing.teletalkUserId,
         teleTalkPassword: payload.teleTalkPassword || existing.teleTalkPassword,
-        corporateTrackingId: payload.bccEmail || payload.corporateTrackingId || existing.corporateTrackingId,
+        corporateTrackingId: resolveClearable('corporateTrackingId', existing.corporateTrackingId),
         rollNumber: payload.rollNumber || existing.rollNumber,
         statusHistory: existingHistory,
       },
