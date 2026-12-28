@@ -21,6 +21,11 @@ const fieldMap: Record<string, string> = {
   quota_certificate: 'quotaCertificateUrl',
 };
 
+const VIRTUAL_SINGLE_SLOT_TYPES = new Set([
+  'noc_certificate',
+  'experience_certificate',
+]);
+
 function mapToPrismaDocType(type: string): DocumentType {
   switch (type.toLowerCase()) {
     case 'photo':
@@ -47,6 +52,7 @@ function mapToPrismaDocType(type: string): DocumentType {
       return DocumentType.MASTERS_CERTIFICATE;
     case 'quota_certificate':
     case 'noc':
+    case 'noc_certificate':
     case 'departmental_noc':
       return DocumentType.QUOTA_CERTIFICATE;
     case 'experience':
@@ -118,7 +124,8 @@ async function saveCandidateDocumentFile(params: {
     const isSingleSlot =
       prismaDocType === DocumentType.PHOTO_300x300 ||
       prismaDocType === DocumentType.SIGNATURE_300x80 ||
-      Boolean(fieldMap[docType]);
+      Boolean(fieldMap[docType]) ||
+      VIRTUAL_SINGLE_SLOT_TYPES.has(docType.toLowerCase());
     if (isSingleSlot) {
       const slotMatches = await prisma.candidateDocument.findMany({
         where: {
@@ -323,6 +330,14 @@ export const documentController = {
         photoUrl: safePhoto,
         avatarUrl: safePhoto,
         signatureUrl: safeSig,
+        nocCertificateUrl:
+          mapped.find((d) =>
+            ['noc_certificate', 'noc', 'departmental_noc'].includes(String(d.slotType || '').toLowerCase()),
+          )?.fileUrl || null,
+        experienceCertificateUrl:
+          mapped.find((d) =>
+            ['experience_certificate', 'experience'].includes(String(d.slotType || '').toLowerCase()),
+          )?.fileUrl || null,
       } : null,
     });
   }),
@@ -375,6 +390,53 @@ export const documentController = {
     return res.status(200).json({
       success: true,
       message: 'ডকুমেন্ট সফলভাবে মুছে ফেলা হয়েছে।',
+    });
+  }),
+
+  adminDeleteDocument: catchAsync(async (req: Request, res: Response) => {
+    const docId = String(req.params.id || req.body?.id || req.query?.id || '').trim();
+    if (!docId) {
+      return res.status(400).json({ success: false, error: 'ডকুমেন্ট আইডি আবশ্যক।' });
+    }
+
+    const doc = await prisma.candidateDocument.findUnique({
+      where: { id: docId },
+    });
+
+    if (!doc) {
+      return res.status(404).json({
+        success: false,
+        error: 'ডকুমেন্ট খুঁজে পাওয়া যায়নি।',
+      });
+    }
+
+    if (doc.fileUrl) {
+      const docName = path.basename(doc.fileUrl.split('?')[0]);
+      const diskPath = path.join(env.CHAKRI_UPLOAD_DIR, 'candidate-documents', docName);
+      if (fs.existsSync(diskPath)) {
+        fs.unlinkSync(diskPath);
+      }
+      await deleteFileFromR2IfConfigured(`candidate-documents/${docName}`);
+    }
+
+    const candidateField = doc.slotType ? fieldMap[doc.slotType] : undefined;
+    if (candidateField) {
+      const clearData: any = { [candidateField]: null };
+      if (doc.slotType === 'photo') clearData.avatarUrl = null;
+      await prisma.candidate.update({
+        where: { id: doc.candidateId },
+        data: clearData,
+      }).catch(() => {});
+    }
+
+    await prisma.candidateDocument.delete({
+      where: { id: doc.id },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'ডকুমেন্ট সফলভাবে মুছে ফেলা হয়েছে।',
+      deletedId: doc.id,
     });
   }),
 
