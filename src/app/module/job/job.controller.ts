@@ -96,85 +96,100 @@ export const jobController = {
 
   getDailyJobs: catchAsync(async (req: Request, res: Response) => {
     const dateStr = (req.params.date || req.query.date) as string | undefined;
-    const result = await jobService.getDailyJobs(dateStr);
+    const result = await jobService.getDailyJobs(dateStr, req.query);
 
     return res.status(200).json({
       success: true,
       date: result.date,
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
   getClosingSoonJobs: catchAsync(async (req: Request, res: Response) => {
-    const limit = Number(req.query.limit) || 20;
-    const result = await jobService.getFeedJobs('closing-soon', limit);
+    const result = await jobService.getFeedJobs('closing-soon', req.query);
 
     return res.status(200).json({
       success: true,
       feedType: 'closing-soon',
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
   getDeadlineTodayJobs: catchAsync(async (req: Request, res: Response) => {
-    const limit = Number(req.query.limit) || 20;
-    const result = await jobService.getFeedJobs('deadline-today', limit);
+    const result = await jobService.getFeedJobs('deadline-today', req.query);
 
     return res.status(200).json({
       success: true,
       feedType: 'deadline-today',
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
   getTodaysJobs: catchAsync(async (req: Request, res: Response) => {
-    const limit = Number(req.query.limit) || 20;
-    const result = await jobService.getFeedJobs('todays-jobs', limit);
+    const result = await jobService.getFeedJobs('todays-jobs', req.query);
 
     return res.status(200).json({
       success: true,
       feedType: 'todays-jobs',
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
   getFeaturedJobs: catchAsync(async (req: Request, res: Response) => {
-    const limit = Number(req.query.limit) || 20;
-    const result = await jobService.getFeedJobs('featured-jobs', limit);
+    const result = await jobService.getFeedJobs('featured-jobs', req.query);
 
     return res.status(200).json({
       success: true,
       feedType: 'featured-jobs',
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
   getLatestJobs: catchAsync(async (req: Request, res: Response) => {
-    const limit = Number(req.query.limit) || 20;
-    const result = await jobService.getFeedJobs('latest-jobs', limit);
+    const result = await jobService.getFeedJobs('latest-jobs', req.query);
 
     return res.status(200).json({
       success: true,
       feedType: 'latest-jobs',
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
   getUpdatedCirculars: catchAsync(async (req: Request, res: Response) => {
-    const limit = Number(req.query.limit) || 20;
-    const result = await jobService.getFeedJobs('updated-circulars', limit);
+    const result = await jobService.getFeedJobs('updated-circulars', req.query);
 
     return res.status(200).json({
       success: true,
       feedType: 'updated-circulars',
       jobs: result.jobs,
       data: result.jobs,
+      total: result.total,
+      totalPages: result.totalPages,
+      meta: result.meta,
     });
   }),
 
