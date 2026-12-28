@@ -264,6 +264,7 @@ router.post('/certificates/verify', adminExtendedController.verifyCertificate);
 router.get('/documents', adminExtendedController.getCertificatesQueue);
 router.post('/documents/verify', adminExtendedController.verifyCertificate);
 router.patch('/documents/:id', adminExtendedController.verifyCertificate);
+router.delete('/documents/:id', documentController.adminDeleteDocument);
 router.post('/candidates/:id/documents', documentUpload.single('file'), documentController.adminUploadDocument);
 
 // Testing Spider Hub
