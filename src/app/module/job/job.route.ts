@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { jobController } from './job.controller';
-import { optionalAuth } from '../../middleware/checkAuth';
+import { checkAuth, optionalAuth } from '../../middleware/checkAuth';
+import { UserRole } from '../../../generated/prisma';
 
 const router = Router();
 
@@ -31,7 +32,7 @@ router.post('/report', optionalAuth, jobController.reportJob);
 // 4. Job specific sub-resource
 router.get('/:id/deadline-status', jobController.getDeadlineStatus);
 router.get('/:id/download', jobController.downloadJobPdf);
-router.post('/:id/propose-exam-date', optionalAuth, jobController.proposeExamDate);
+router.post('/:id/propose-exam-date', checkAuth(UserRole.CANDIDATE, UserRole.ADMIN, UserRole.OPERATOR), jobController.proposeExamDate);
 
 // 5. Dynamic fallback for single job by ID or Slug (MUST BE LAST)
 router.get('/:idOrSlug', jobController.getJobDetails);
