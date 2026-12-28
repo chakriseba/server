@@ -16,6 +16,44 @@ import { resolveDivisionForDistrict } from '../../utils/bdLocation';
 import AppError from '../../errorHelpers/AppError';
 import { IUpdateCandidateProfilePayload, IEducationPayload, IDocumentPayload } from './candidate.interface';
 
+const isPlainObject = (v: unknown): v is Record<string, any> =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+const deepMergeObjects = (
+  base: Record<string, any>,
+  patch: Record<string, any>,
+): Record<string, any> => {
+  const result: Record<string, any> = { ...base };
+  for (const key of Object.keys(patch)) {
+    const incoming = patch[key];
+    if (incoming === undefined) continue;
+    const prev = base[key];
+    if (isPlainObject(prev) && isPlainObject(incoming)) {
+      result[key] = deepMergeObjects(prev, incoming);
+    } else {
+      result[key] = incoming;
+    }
+  }
+  return result;
+};
+
+const extractVirtualDocUrls = (
+  docs: any[],
+  toProtected: (raw?: string | null) => string | null,
+) => {
+  const list = Array.isArray(docs) ? docs : [];
+  const nocDoc = list.find((d) =>
+    ['noc_certificate', 'noc', 'departmental_noc'].includes(String(d?.slotType || '').toLowerCase()),
+  );
+  const expDoc = list.find((d) =>
+    ['experience_certificate', 'experience'].includes(String(d?.slotType || '').toLowerCase()),
+  );
+  return {
+    nocCertificateUrl: nocDoc ? toProtected(nocDoc.fileUrl) || nocDoc.fileUrl : null,
+    experienceCertificateUrl: expDoc ? toProtected(expDoc.fileUrl) || expDoc.fileUrl : null,
+  };
+};
+
 export const candidateService = {
   getProfile: async (candidateId: string) => {
     const profile = await prisma.candidate.findUnique({
@@ -43,6 +81,8 @@ export const candidateService = {
     const photo = toProtectedDocUrl((safeProfile as any).photoUrl || (safeProfile as any).avatarUrl);
     const signature = toProtectedDocUrl((safeProfile as any).signatureUrl);
 
+    const virtualDocs = extractVirtualDocUrls(safeProfile.documents || [], toProtectedDocUrl);
+
     return {
       ...safeProfile,
       photoUrl: photo,
@@ -56,6 +96,8 @@ export const candidateService = {
       birthCertificateUrl: toProtectedDocUrl((safeProfile as any).birthCertificateUrl),
       characterCertificateUrl: toProtectedDocUrl((safeProfile as any).characterCertificateUrl),
       quotaCertificateUrl: toProtectedDocUrl((safeProfile as any).quotaCertificateUrl),
+      nocCertificateUrl: virtualDocs.nocCertificateUrl,
+      experienceCertificateUrl: virtualDocs.experienceCertificateUrl,
       education: mappedEducations,
       educations: mappedEducations,
       skills: (safeProfile as any).skills || [],
@@ -227,18 +269,36 @@ export const candidateService = {
         updateData.division = resolveDivisionForDistrict(effectiveDistrict, explicitDivision);
       }
 
+      if (updateData.careerPreferences !== undefined) {
+        const existingPrefs = isPlainObject(existing?.careerPreferences)
+          ? (existing.careerPreferences as Record<string, any>)
+          : {};
+        if (isPlainObject(updateData.careerPreferences)) {
+          updateData.careerPreferences = deepMergeObjects(
+            existingPrefs,
+            updateData.careerPreferences,
+          );
+        } else if (updateData.careerPreferences === null) {
+          delete updateData.careerPreferences;
+        }
+      }
+
       if ((payload as any).expectedSalary !== undefined) {
-        const prevPrefs =
-          updateData.careerPreferences && typeof updateData.careerPreferences === 'object'
-            ? updateData.careerPreferences
-            : existing?.careerPreferences && typeof existing.careerPreferences === 'object'
-            ? (existing.careerPreferences as Record<string, any>)
-            : {};
+        const prevPrefs = isPlainObject(updateData.careerPreferences)
+          ? updateData.careerPreferences
+          : isPlainObject(existing?.careerPreferences)
+          ? { ...(existing.careerPreferences as Record<string, any>) }
+          : {};
         const numericSalary = Number(String((payload as any).expectedSalary).replace(/[^0-9.]/g, ''));
-        updateData.careerPreferences = {
-          ...prevPrefs,
-          preferredSalaryMin: Number.isFinite(numericSalary) && numericSalary > 0 ? numericSalary : undefined,
-        };
+        if (Number.isFinite(numericSalary) && numericSalary > 0) {
+          updateData.careerPreferences = {
+            ...prevPrefs,
+            preferredSalaryMin: numericSalary,
+          };
+        } else {
+          const { preferredSalaryMin: _drop, ...restPrefs } = prevPrefs;
+          updateData.careerPreferences = restPrefs;
+        }
       }
 
       // 1. Update Candidate table fields
@@ -271,9 +331,14 @@ export const candidateService = {
       (safeProfile.educations || []).map(formatEducationRecord),
     );
     const updatedPrefs = (safeProfile as any).careerPreferences || {};
+    const toProtectedDocUrl = (raw?: string | null): string | null =>
+      toProtectedPrivateUrl(raw, 'candidate-documents');
+    const virtualDocs = extractVirtualDocUrls(safeProfile.documents || [], toProtectedDocUrl);
 
     return {
       ...safeProfile,
+      nocCertificateUrl: virtualDocs.nocCertificateUrl,
+      experienceCertificateUrl: virtualDocs.experienceCertificateUrl,
       division: resolveDivisionForDistrict(safeProfile.district, safeProfile.division),
       education: mappedEducations,
       educations: mappedEducations,
