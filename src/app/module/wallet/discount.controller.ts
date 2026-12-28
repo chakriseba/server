@@ -6,25 +6,19 @@ import AppError from '../../errorHelpers/AppError';
 
 export const discountController = {
   getAvailableDiscounts: catchAsync(async (_req: Request, res: Response) => {
-    const [coupons, raffles] = await Promise.all([
-      prisma.coupon.findMany({
-        where: {
-          status: 'ACTIVE',
-          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.raffleCampaign.findMany({
-        where: { status: 'active' },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+    const coupons = await prisma.coupon.findMany({
+      where: {
+        status: 'ACTIVE',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
 
     return res.status(200).json({
       success: true,
       message: 'সক্রিয় কুপন ও ছাড়ের তালিকা।',
       coupons,
-      raffles,
+      raffles: [],
       discounts: coupons.map((c) => ({
         id: c.id,
         code: c.code,
@@ -43,15 +37,13 @@ export const discountController = {
     const rawGovtFee = Number(req.body.governmentFee ?? req.body.govtFee ?? 0);
     const baseFee = Number.isFinite(rawBaseFee) ? Math.max(0, rawBaseFee) : 0;
     const govtFee = Number.isFinite(rawGovtFee) ? Math.max(0, rawGovtFee) : 0;
-    const raffleCampaignId = req.body.raffleCampaignId as string | undefined;
 
-    if (!code && !raffleCampaignId) {
+    if (!code) {
       throw new AppError(status.BAD_REQUEST, 'কুপন কোড প্রদান করুন।');
     }
 
     let finalDiscount = 0;
     let appliedCode: string | null = null;
-    let couponStackable = true;
 
     if (code) {
       const cleanCode = String(code).trim().toUpperCase();
@@ -116,17 +108,6 @@ export const discountController = {
       }
       finalDiscount = Math.max(0, Math.min(baseFee, computed));
       appliedCode = coupon.code;
-      couponStackable = coupon.stackable ?? true;
-    }
-
-    let raffleBonus = 0;
-    if (raffleCampaignId) {
-      const raffle = await prisma.raffleCampaign.findFirst({
-        where: { id: raffleCampaignId, status: 'active' },
-      });
-      if (raffle && (couponStackable || !appliedCode)) {
-        raffleBonus = Number(raffle.rewardAmount || 0);
-      }
     }
 
     const finalServiceFee = Math.max(0, baseFee - finalDiscount);
@@ -137,8 +118,8 @@ export const discountController = {
       finalServiceFee,
       payableTotal: govtFee + finalServiceFee,
       couponCode: appliedCode,
-      raffleCampaignId: raffleCampaignId || null,
-      raffleRewardAmount: raffleBonus,
+      raffleCampaignId: null,
+      raffleRewardAmount: 0,
     };
 
     return res.status(200).json({
