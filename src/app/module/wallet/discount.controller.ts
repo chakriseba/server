@@ -39,8 +39,10 @@ export const discountController = {
 
   validateDiscount: catchAsync(async (req: Request, res: Response) => {
     const code = req.body.code || req.body.couponCode;
-    const baseFee = Number(req.body.fee ?? req.body.serviceFee ?? req.body.serviceCharge ?? 50);
-    const govtFee = Number(req.body.governmentFee ?? req.body.govtFee ?? 0);
+    const rawBaseFee = Number(req.body.fee ?? req.body.serviceFee ?? req.body.serviceCharge ?? 0);
+    const rawGovtFee = Number(req.body.governmentFee ?? req.body.govtFee ?? 0);
+    const baseFee = Number.isFinite(rawBaseFee) ? Math.max(0, rawBaseFee) : 0;
+    const govtFee = Number.isFinite(rawGovtFee) ? Math.max(0, rawGovtFee) : 0;
     const raffleCampaignId = req.body.raffleCampaignId as string | undefined;
 
     if (!code && !raffleCampaignId) {

@@ -351,7 +351,21 @@ router.post('/cv', checkAuth(), handleSaveCv);
 // GET/POST /api/coupons/verify — Public/candidate coupon verification
 const handleVerifyCoupon = catchAsync(async (req: Request, res: Response) => {
   const code = String(req.query.code || req.body?.code || '').trim().toUpperCase();
-  const amount = Number(req.query.amount ?? req.body?.amount ?? 50);
+  const rawService = Number(
+    req.query.serviceFee ??
+      req.query.serviceCharge ??
+      req.body?.serviceFee ??
+      req.body?.serviceCharge ??
+      req.query.amount ??
+      req.body?.amount ??
+      0,
+  );
+  const rawGovt = Number(
+    req.query.govtFee ?? req.query.governmentFee ?? req.body?.govtFee ?? req.body?.governmentFee ?? 0,
+  );
+  const serviceFee = Number.isFinite(rawService) ? Math.max(0, rawService) : 0;
+  const govtFee = Number.isFinite(rawGovt) ? Math.max(0, rawGovt) : 0;
+  const totalSpend = govtFee + serviceFee;
   if (!code) {
     return res.status(400).json({ success: false, valid: false, error: 'কুপন কোড প্রদান করুন।' });
   }
@@ -377,19 +391,28 @@ const handleVerifyCoupon = catchAsync(async (req: Request, res: Response) => {
       });
     }
   }
+  if (coupon.minSpend && totalSpend < Number(coupon.minSpend)) {
+    return res.status(400).json({
+      success: false,
+      valid: false,
+      error: `এই কুপনের জন্য ন্যূনতম ৳${Number(coupon.minSpend)} খরচ হতে হবে।`,
+    });
+  }
   const rawVal = Number(coupon.discountValue);
   let discount =
-    coupon.discountType === 'PERCENTAGE' ? Math.round((amount * rawVal) / 100) : rawVal;
+    coupon.discountType === 'PERCENTAGE' ? Math.round((serviceFee * rawVal) / 100) : rawVal;
   if (coupon.maxDiscount && Number(coupon.maxDiscount) > 0) {
     discount = Math.min(discount, Number(coupon.maxDiscount));
   }
-  discount = Math.max(0, Math.min(amount, discount));
+  discount = Math.max(0, Math.min(serviceFee, discount));
+  const finalServiceFee = Math.max(0, serviceFee - discount);
   return res.status(200).json({
     success: true,
     valid: true,
     code: coupon.code,
     discount,
-    finalAmount: Math.max(0, amount - discount),
+    finalAmount: govtFee + finalServiceFee,
+    finalServiceFee,
     coupon,
   });
 });

@@ -56,8 +56,17 @@ export const walletController = {
   }),
 
   validateCoupon: catchAsync(async (req: Request, res: Response) => {
-    const { code, serviceFee } = req.body;
-    const result = await walletService.validateCoupon(req.user!.candidateId, code, Number(serviceFee || 50));
+    const { code, serviceFee, serviceCharge, govtFee, governmentFee } = req.body;
+    const rawService = Number(serviceFee ?? serviceCharge ?? 0);
+    const rawGovt = Number(govtFee ?? governmentFee ?? 0);
+    const safeServiceFee = Number.isFinite(rawService) ? Math.max(0, rawService) : 0;
+    const safeGovtFee = Number.isFinite(rawGovt) ? Math.max(0, rawGovt) : 0;
+    const result = await walletService.validateCoupon(
+      req.user!.candidateId,
+      code,
+      safeServiceFee,
+      safeGovtFee,
+    );
 
     sendResponse(res, {
       httpStatusCode: status.OK,
