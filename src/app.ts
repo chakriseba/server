@@ -24,6 +24,8 @@ app.disable('x-powered-by');
 // Allowed Origins for CORS
 const allowedOrigins = [
   env.FRONTEND_URL,
+  'https://chakrisebabd.com',
+  'https://www.chakrisebabd.com',
   'https://job-portal.moshiur.pro',
   'https://www.job-portal.moshiur.pro',
   'http://localhost:3050',
